@@ -3958,9 +3958,17 @@ fn preview_offers_the_revived_card_for_its_login() {
         .find(|a| a.name == "Amazon Visa")
         .unwrap()
         .existing_account_id;
-    assert_eq!(target, Some(deleted), "the deleted card is offered as a target");
+    assert_eq!(
+        target,
+        Some(deleted),
+        "the deleted card is offered as a target"
+    );
     assert!(
-        p.accounts.iter().find(|a| a.name == "Amazon Visa").unwrap().target_needs_choice,
+        p.accounts
+            .iter()
+            .find(|a| a.name == "Amazon Visa")
+            .unwrap()
+            .target_needs_choice,
         "the deleted target must be selected explicitly"
     );
     assert!(
@@ -4052,7 +4060,6 @@ fn revived_card_follows_a_login_with_another_reference() {
 }
 
 #[test]
-#[test]
 fn deleted_taken_over_account_is_not_restored_without_explicit_target_choice() {
     let v = vault();
     let deleted = deleted_taken_over_card(&v, true);
@@ -4062,20 +4069,35 @@ fn deleted_taken_over_account_is_not_restored_without_explicit_target_choice() {
         .unwrap();
     let suggested = p.accounts.iter().find(|a| a.name == "Amazon Visa").unwrap();
     assert_eq!(suggested.existing_account_id, Some(deleted));
-    assert!(suggested.target_needs_choice, "the deleted account requires explicit selection");
+    assert!(
+        suggested.target_needs_choice,
+        "the deleted account requires explicit selection"
+    );
 
     let mut options = options_from(&p, false);
-    let choice = options.accounts.iter_mut().find(|c| c.mm_id == suggested.mm_id).unwrap();
+    let choice = options
+        .accounts
+        .iter_mut()
+        .find(|c| c.mm_id == suggested.mm_id)
+        .unwrap();
     choice.target_account_id = None;
-    v.import_moneymoney_database(path, PW.into(), options).unwrap();
+    v.import_moneymoney_database(path, PW.into(), options)
+        .unwrap();
 
     let fresh = account_by_name(&v, "Amazon Visa");
-    assert_ne!(fresh.id, deleted, "without an explicit target, a new account is created");
-    let still_deleted: bool = v.db().unwrap().query_row(
-        "SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = ?1",
-        [deleted],
-        |r| r.get(0),
-    ).unwrap();
+    assert_ne!(
+        fresh.id, deleted,
+        "without an explicit target, a new account is created"
+    );
+    let still_deleted: bool = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = ?1",
+            [deleted],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert!(still_deleted, "the old account stays deleted");
 }
 
@@ -4088,17 +4110,29 @@ fn recovery_reference_collision_aborts_without_reviving_the_deleted_account() {
         .unwrap();
     v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
         .unwrap();
-    let conn = v.list_bank_connections().unwrap().into_iter()
-        .find(|c| c.connector == ConnectorKind::AmazonVisa).unwrap();
+    let conn = v
+        .list_bank_connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.connector == ConnectorKind::AmazonVisa)
+        .unwrap();
     let card = account_by_name(&v, "Amazon Visa");
-    let ext: String = v.db().unwrap().query_row(
-        "SELECT external_ref FROM accounts WHERE id = ?1",
-        [card.id],
-        |r| r.get(0),
-    ).unwrap();
+    let ext: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            [card.id],
+            |r| r.get(0),
+        )
+        .unwrap();
     crate::connectors::store_fetch(
-        &v, ConnectorKind::AmazonVisa, conn.id, amazon_visa_fetch(conn.id),
-    ).unwrap();
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn.id,
+        amazon_visa_fetch(conn.id),
+    )
+    .unwrap();
     v.set_account_archived(card.id, true).unwrap();
     v.delete_account(card.id).unwrap();
 
@@ -4111,32 +4145,45 @@ fn recovery_reference_collision_aborts_without_reviving_the_deleted_account() {
                 currency, kind, balance_cents, 1, include_in_total
            FROM accounts WHERE id = ?2",
         rusqlite::params![ext, card.id],
-    ).unwrap();
+    )
+    .unwrap();
     let conflicting = db.last_insert_rowid();
     drop(db);
 
-    let p = v.preview_moneymoney_database(path.clone(), PW.into(), None).unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let mut options = options_from(&p, false);
-    let target = options.accounts.iter_mut()
-        .find(|c| c.mm_id == 20).unwrap();
+    let target = options
+        .accounts
+        .iter_mut()
+        .find(|c| c.mm_id == 20)
+        .unwrap();
     target.target_account_id = Some(card.id);
-    let err = v.import_moneymoney_database(path, PW.into(), options).unwrap_err();
+    let err = v
+        .import_moneymoney_database(path, PW.into(), options)
+        .unwrap_err();
     assert!(err.to_string().contains("Import-Referenz"), "{err}");
     let db = v.db().unwrap();
-    let deleted: bool = db.query_row(
-        "SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = ?1",
-        [card.id],
-        |r| r.get(0),
-    ).unwrap();
+    let deleted: bool = db
+        .query_row(
+            "SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = ?1",
+            [card.id],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert!(deleted, "failed recovery must roll back the revival");
-    let still_conflicting: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND external_ref = ?2)",
-        rusqlite::params![conflicting, ext],
-        |r| r.get(0),
-    ).unwrap();
+    let still_conflicting: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND external_ref = ?2)",
+            rusqlite::params![conflicting, ext],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert!(still_conflicting, "the other account keeps its reference");
 }
 
+#[test]
 fn amazon_visa_filed_as_openbank_gets_its_connector_and_is_adopted() {
     // MoneyMoney files the Amazon Visa as "Openbank" (bank code 50034200) and
     // stores an IBAN for the card; an Open Bank current account stays unsupported.
