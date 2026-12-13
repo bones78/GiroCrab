@@ -2784,6 +2784,89 @@ fn reused_account(conn: &Connection, a: &SrcAccount) -> CoreResult<Option<i64>> 
     .map_err(Into::into)
 }
 
+/// The account a fetch took the earlier import's `a` over into, deleted since:
+/// the fetch renamed it (the connector's reference no longer names it), so the
+/// reference does not find it and the import would add a second account — one
+/// the next fetch then revives next to it (its twin with the old bookings).
+/// Narrow on purpose:
+/// - its login is gone too (deleted as the last account of it): that is what
+///   makes the next fetch revive it, and what keeps an unrelated deleted
+///   account from being found by its IBAN alone (#1993);
+/// - the bookings it kept carry an import fingerprint (`import_fp`): only
+///   proof that this was once the import's account — a login set up in
+///   GiroCrab and fetched there never was (it survives a fetch adopting a
+///   booking, which renames its external id; an account without imported
+///   bookings stays unrecognized);
+/// - no live account shares the IBAN: that one stays the target of the IBAN
+///   matching, as before this fallback existed;
+/// - one MoneyMoney account only carries the IBAN: several (a closed and an
+///   open one, #94) cannot be told apart, none of them revives it.
+///
+/// Several vault accounts still fit no guess. Without an IBAN (a card
+/// MoneyMoney has no IBAN for) the takeover stays unrecognized:
+/// `card_taken_over_from` finds those while they are live, by the number the
+/// import stored.
+fn taken_over_deleted(conn: &Connection, src: &Source, a: &SrcAccount) -> CoreResult<Option<i64>> {
+    let iban = normalize_iban(&a.iban);
+    if iban.is_empty() {
+        return Ok(None);
+    }
+    let currency = a.currency.trim().to_uppercase();
+    // Do not let two source accounts claim the same recovered vault account,
+    // even when one omits its currency and the other specifies it.
+    let competitors = src
+        .accounts
+        .iter()
+        .filter(|x| normalize_iban(&x.iban) == iban)
+        .count();
+    if competitors != 1 {
+        return Ok(None);
+    }
+    let live: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE deleted_ms IS NULL
+            AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?1
+            AND upper(IFNULL(currency, '')) IN ('', ?2))",
+        params![iban, currency],
+        |r| r.get(0),
+    )?;
+    if live {
+        return Ok(None);
+    }
+    let mut st = conn.prepare(
+        "SELECT id FROM accounts
+          WHERE deleted_ms IS NOT NULL AND external_ref NOT LIKE 'moneymoney-db:%'
+            AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?1
+            AND upper(IFNULL(currency, '')) IN ('', ?2)
+            AND connection_id IN (SELECT id FROM bank_connections WHERE deleted_ms IS NOT NULL)
+            AND EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id
+                        AND t.import_fp != '')
+          ORDER BY id LIMIT 2",
+    )?;
+    let ids: Vec<i64> = st
+        .query_map(params![iban, currency], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok((ids.len() == 1).then(|| ids[0]))
+}
+
+/// Restoring an import reference must not steal a reference already owned
+/// by another account (including a soft-deleted one).
+fn ensure_external_ref_available(conn: &Connection, ext: &str, account_id: i64) -> CoreResult<()> {
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE external_ref = ?1 AND id != ?2)",
+        params![ext, account_id],
+        |r| r.get(0),
+    )?;
+    if taken {
+        return Err(CoreError::InvalidInput {
+            message: trf(
+                "Die Import-Referenz ist bereits einem anderen Konto zugeordnet. Es wurde nichts importiert.",
+                &[],
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn reused_by_ref(conn: &Connection, ext: &str) -> CoreResult<Option<i64>> {
     conn.query_row(
         "SELECT id FROM accounts WHERE external_ref = ?1 ORDER BY deleted_ms IS NOT NULL, id LIMIT 1",
@@ -3828,6 +3911,21 @@ fn preview(
     let mut first: Option<String> = None;
     let mut last: Option<String> = None;
     let (mut existing_accounts, ambiguous) = find_existing_accounts(conn, src)?;
+    // A deleted account a fetch took over can be offered as a target, but never
+    // selected implicitly: the user must explicitly choose it in the import dialog.
+    let mut recovered: Vec<i64> = Vec::new();
+    let mut recovery_choices: HashSet<i64> = HashSet::new();
+    for a in &src.accounts {
+        if existing_accounts.contains_key(&a.id) {
+            continue;
+        }
+        if let Some(id) = taken_over_deleted(conn, src, a)? {
+            let name = conn.query_row("SELECT name FROM accounts WHERE id = ?1", [id], |r| r.get(0))?;
+            existing_accounts.insert(a.id, (id, name));
+            recovered.push(id);
+            recovery_choices.insert(a.id);
+        }
+    }
     let replaces = replaces_starter_categories(conn, src)?;
     let transfers = ambiguous_transfer_path(conn, src, !replaces)?;
     for a in &src.accounts {
@@ -3883,7 +3981,7 @@ fn preview(
             is_portfolio: a.portfolio,
             existing_account_id: existing.as_ref().map(|e| e.0),
             existing_account_name: existing.map(|e| e.1),
-            target_needs_choice: ambiguous.contains(&a.id),
+            target_needs_choice: ambiguous.contains(&a.id) || recovery_choices.contains(&a.id),
             booking_count: r.rows.len() as u32,
             changed_booking_count,
             new_booking_count,
@@ -3978,10 +4076,18 @@ fn preview(
         category_group_paths: src.categories.group_paths.clone(),
         transfer_template_count: templates::usable_count(&src.templates),
         // the rule of `import_account`; soft-deleted ones too, the import revives them
-        owned_account_ids: conn
-            .prepare("SELECT id FROM accounts WHERE external_ref LIKE 'moneymoney-db:%'")?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?,
+        // Previously imported accounts, plus deleted bank-taken-over accounts
+        // offered as explicit targets. Only an actually chosen account is linked.
+        owned_account_ids: {
+            let mut owned: Vec<i64> = conn
+                .prepare("SELECT id FROM accounts WHERE external_ref LIKE 'moneymoney-db:%'")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            owned.extend(recovered.iter().copied());
+            owned.sort_unstable();
+            owned.dedup();
+            owned
+        },
         connected_account_ids: conn
             .prepare(
                 "SELECT id FROM accounts
@@ -4545,10 +4651,11 @@ impl ImportCtx<'_> {
             )));
         }
         if let Some(id) = choice.target_account_id {
+            let recover_deleted = taken_over_deleted(conn, src, a)? == Some(id);
             let cur: String = conn
                 .query_row(
-                    "SELECT currency FROM accounts WHERE id = ?1 AND deleted_ms IS NULL",
-                    [id],
+                    "SELECT currency FROM accounts WHERE id = ?1 AND (deleted_ms IS NULL OR ?2 != 0)",
+                    params![id, recover_deleted],
                     |r| r.get(0),
                 )
                 .optional()?
@@ -4567,6 +4674,20 @@ impl ImportCtx<'_> {
                     ),
                 });
             }
+            // A recovered deleted target is restored only after the user chose it.
+            // Restore the import reference before the ownership/archive checks below.
+            let revived = if recover_deleted {
+                ensure_external_ref_available(conn, &ext, id)?;
+                let revived = crate::sync_merge::revive_account_if_deleted(conn, id)?;
+                conn.execute(
+                    "UPDATE accounts SET external_ref = ?1
+                      WHERE id = ?2 AND external_ref NOT LIKE 'moneymoney-db:%'",
+                    params![ext, id],
+                )?;
+                revived
+            } else {
+                false
+            };
             // Repair the archive state from #998 only from the source account (its
             // reference, or the same IBAN and currency once a fetch took it over and
             // the reference is gone, for a card without IBAN its number, #1691), not
@@ -4625,6 +4746,10 @@ impl ImportCtx<'_> {
                       WHERE id = ?1",
                     [id],
                 )?;
+            } else if a.closed && revived && !marked {
+                // A revived account follows the source's closed state, unless an
+                // archive decision was already recorded by the repair.
+                archive_closed(conn, id)?;
             } else if own && wrongly_archived && !a.closed && a.closed_known {
                 // still archived by the import of v0.8.5 and taken over by a fetch
                 // without imported bookings, so step 38 could not tell: its own
