@@ -4079,6 +4079,64 @@ fn deleted_taken_over_account_is_not_restored_without_explicit_target_choice() {
     assert!(still_deleted, "the old account stays deleted");
 }
 
+#[test]
+fn recovery_reference_collision_aborts_without_reviving_the_deleted_account() {
+    let v = vault();
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
+        .unwrap();
+    let conn = v.list_bank_connections().unwrap().into_iter()
+        .find(|c| c.connector == ConnectorKind::AmazonVisa).unwrap();
+    let card = account_by_name(&v, "Amazon Visa");
+    let ext: String = v.db().unwrap().query_row(
+        "SELECT external_ref FROM accounts WHERE id = ?1",
+        [card.id],
+        |r| r.get(0),
+    ).unwrap();
+    crate::connectors::store_fetch(
+        &v, ConnectorKind::AmazonVisa, conn.id, amazon_visa_fetch(conn.id),
+    ).unwrap();
+    v.set_account_archived(card.id, true).unwrap();
+    v.delete_account(card.id).unwrap();
+
+    // Another account, including a soft-deleted one, now owns the import reference.
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban,
+                              currency, kind, balance_cents, deleted_ms, include_in_total)
+         SELECT connection_id, group_id, ?1, name || ' conflict', bank_name, owner, iban,
+                currency, kind, balance_cents, 1, include_in_total
+           FROM accounts WHERE id = ?2",
+        rusqlite::params![ext, card.id],
+    ).unwrap();
+    let conflicting = db.last_insert_rowid();
+    drop(db);
+
+    let p = v.preview_moneymoney_database(path.clone(), PW.into(), None).unwrap();
+    let mut options = options_from(&p, false);
+    let target = options.accounts.iter_mut()
+        .find(|c| c.mm_id == 20).unwrap();
+    target.target_account_id = Some(card.id);
+    let err = v.import_moneymoney_database(path, PW.into(), options).unwrap_err();
+    assert!(err.to_string().contains("Import-Referenz"), "{err}");
+    let db = v.db().unwrap();
+    let deleted: bool = db.query_row(
+        "SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = ?1",
+        [card.id],
+        |r| r.get(0),
+    ).unwrap();
+    assert!(deleted, "failed recovery must roll back the revival");
+    let still_conflicting: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND external_ref = ?2)",
+        rusqlite::params![conflicting, ext],
+        |r| r.get(0),
+    ).unwrap();
+    assert!(still_conflicting, "the other account keeps its reference");
+}
+
 fn amazon_visa_filed_as_openbank_gets_its_connector_and_is_adopted() {
     // MoneyMoney files the Amazon Visa as "Openbank" (bank code 50034200) and
     // stores an IBAN for the card; an Open Bank current account stays unsupported.
