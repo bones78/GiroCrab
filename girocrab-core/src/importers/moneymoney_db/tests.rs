@@ -4048,6 +4048,33 @@ fn revived_card_follows_a_login_with_another_reference() {
 }
 
 #[test]
+#[test]
+fn deleted_taken_over_account_is_not_restored_without_explicit_target_choice() {
+    let v = vault();
+    let deleted = deleted_taken_over_card(&v, true);
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let suggested = p.accounts.iter().find(|a| a.name == "Amazon Visa").unwrap();
+    assert_eq!(suggested.existing_account_id, Some(deleted));
+    assert!(suggested.target_needs_choice, "the deleted account requires explicit selection");
+
+    let mut options = options_from(&p, false);
+    let choice = options.accounts.iter_mut().find(|c| c.mm_id == suggested.mm_id).unwrap();
+    choice.target_account_id = None;
+    v.import_moneymoney_database(path, PW.into(), options).unwrap();
+
+    let fresh = account_by_name(&v, "Amazon Visa");
+    assert_ne!(fresh.id, deleted, "without an explicit target, a new account is created");
+    let still_deleted: bool = v.db().unwrap().query_row(
+        "SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = ?1",
+        [deleted],
+        |r| r.get(0),
+    ).unwrap();
+    assert!(still_deleted, "the old account stays deleted");
+}
+
 fn amazon_visa_filed_as_openbank_gets_its_connector_and_is_adopted() {
     // MoneyMoney files the Amazon Visa as "Openbank" (bank code 50034200) and
     // stores an IBAN for the card; an Open Bank current account stays unsupported.
