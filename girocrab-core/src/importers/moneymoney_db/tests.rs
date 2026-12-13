@@ -3958,7 +3958,11 @@ fn preview_offers_the_revived_card_for_its_login() {
         .find(|a| a.name == "Amazon Visa")
         .unwrap()
         .existing_account_id;
-    assert_eq!(target, Some(deleted), "the deleted card is the target");
+    assert_eq!(target, Some(deleted), "the deleted card is offered as a target");
+    assert!(
+        p.accounts.iter().find(|a| a.name == "Amazon Visa").unwrap().target_needs_choice,
+        "the deleted target must be selected explicitly"
+    );
     assert!(
         p.owned_account_ids.contains(&deleted),
         "the revived card is owned"
