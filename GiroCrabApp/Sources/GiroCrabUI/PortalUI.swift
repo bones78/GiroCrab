@@ -540,6 +540,7 @@ final class PortalBrowser {
     private(set) var cards: [PortalCard] = []
     /// The card the portal is being switched to, and the card shown before the switch.
     @ObservationIgnored private var expectedCard: (name: String, number: String, previous: String?)?
+    @ObservationIgnored private var lastLoginDiagnostic: String?
     /// Card of the latest booking-list response: the card the portal shows. Side
     /// requests (balances, eligibility) may name other cards of the login too.
     private(set) var listCard: String?
@@ -827,6 +828,33 @@ final class PortalBrowser {
             contentWorld: .defaultClient) as? Bool
     }
 
+    /// Opt-in diagnostics of the login structure only. Neither credentials nor
+    /// arbitrary DOM strings/URLs are arguments or results of this probe.
+    func loginFormDiagnostic(onlyHost: String?) async -> String? {
+        guard onPortal else { return nil }
+        return try? await webView.callAsyncJavaScript(Self.loginFieldsJS + """
+        var visible = Array.from(document.querySelectorAll('input')).filter(vis);
+        var count = function(type) { return visible.filter(function(i) { return i.type === type; }).length; };
+        return JSON.stringify({
+          passwords: allPasswords.length, editablePasswords: passwords.length,
+          passwordForm: !!(pw && pw.form), currentPassword: !!(pw && pw.autocomplete === 'current-password'),
+          newPassword: !!(pw && pw.autocomplete === 'new-password'),
+          editableAccount: !!loginUser, fixedAccounts: fixedUsers.length,
+          readonlyAccounts: visible.filter(function(i) { return /^(text|email|tel)?$/i.test(i.getAttribute('type') || '') && !editable(i) && userLike(i); }).length,
+          text: count('text'), email: count('email'), tel: count('tel'), number: count('number'),
+          otp: visible.filter(function(i) { return i.autocomplete === 'one-time-code'; }).length,
+          numeric: visible.filter(function(i) { return i.inputMode === 'numeric'; }).length,
+          codeHint: visible.filter(function(i) { return /password|passwort|zugangscode|access.?code|pin/i.test((i.id || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || '')); }).length,
+          displayedEmails: Array.from(document.querySelectorAll('span, p, label, strong, div, output')).filter(function(e) {
+            return !e.childElementCount && vis(e) && /^[^@\\s]+@[^@\\s]+$/.test(e.textContent.trim());
+          }).length,
+          frames: document.querySelectorAll('iframe').length,
+          shadowRoots: Array.from(document.querySelectorAll('*')).filter(function(e) { return !!e.shadowRoot; }).length
+        });
+        """, arguments: ["domains": domains.domains, "onlyHost": onlyHost ?? "", "usernameFirst": true],
+            contentWorld: .defaultClient) as? String
+    }
+
     /// Types user name and password into the visible login form, each into an empty field
     /// only: what the user typed stays. The password value never leaves the script (only its
     /// emptiness is tested, the result is a Bool; `scripts/lint-webview-security.sh`).
@@ -887,12 +915,25 @@ final class PortalBrowser {
         if (pw && password && pw.value === '') set(pw, password);
         return pw ? true : (!password && !!u);
         """
-        return (try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
+        let filled = try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
                                                                                "domains": domains.domains,
                                                                                "onlyHost": onlyHost ?? "",
                                                                                 "usernameFirst": usernameFirst,
                                                                                 "requireLoginForm": requireLoginForm],
-                                                        contentWorld: .defaultClient) as? Bool) ?? false
+                                                        contentWorld: .defaultClient) as? Bool
+        if usernameFirst, AppModel.debugLogEnabled {
+            if filled == true {
+                lastLoginDiagnostic = nil
+            } else {
+                let structure = await loginFormDiagnostic(onlyHost: onlyHost) ?? "unanswered"
+                let diagnostic = "\(filled == nil ? "script-error" : "not-filled") \(structure)"
+                if diagnostic != lastLoginDiagnostic {
+                    AppModel.debugLog("portal: stored login details – \(diagnostic)")
+                    lastLoginDiagnostic = diagnostic
+                }
+            }
+        }
+        return filled ?? false
     }
 
     /// Switches the Amex portal to the card with these last digits; its responses get this label.
@@ -1557,7 +1598,10 @@ struct PortalWebSheet: View {
                     ? await browser.hasLoginForm(onlyHost: connection.connector.portalURL?.host, usernameFirst: true) : false
                 let loginPage = urlLogin || domLogin == true
                 if connection.connector == .amazonVisa, AppModel.debugLogEnabled {
-                    let probe = "url=\(urlLogin), form=\(urlLogin ? "not-probed" : domLogin.map { String($0) } ?? "unanswered"), portal=\(browser.onPortal), loading=\(browser.loading)"
+                    let entry = connection.connector.portalURL
+                    let entryHost = browser.currentURL?.host == entry?.host
+                    let entryPath = browser.currentURL?.path == entry?.path
+                    let probe = "url=\(urlLogin), form=\(urlLogin ? "not-probed" : domLogin.map { String($0) } ?? "unanswered"), portal=\(browser.onPortal), loading=\(browser.loading), entryHost=\(entryHost), entryPath=\(entryPath)"
                     if probe != lastLoginProbe {
                         AppModel.debugLog("portal: stored login probe – \(probe)")
                         lastLoginProbe = probe
@@ -1802,7 +1846,10 @@ struct PortalWebSheet: View {
                     enabled: UserDefaults.standard.bool(forKey: PrivacyMode.enabledKey),
                     scope: scope) != []
         }
-        guard !redactedNow() else { return false }
+        guard !redactedNow() else {
+            if connection.connector == .amazonVisa { AppModel.debugLog("portal: stored login blocked – redaction") }
+            return false
+        }
         let id = connection.id
         var answered = true
         var storedUser = "", password = ""
@@ -1820,7 +1867,10 @@ struct PortalWebSheet: View {
         }
         // privacy turned on while the read was pending: nothing is processed
         // or typed — the next poll decides fresh
-        guard !redactedNow() else { return false }
+        guard !redactedNow() else {
+            if connection.connector == .amazonVisa { AppModel.debugLog("portal: stored login blocked – redaction") }
+            return false
+        }
         // the limit counts consecutive unanswered reads: an answered vault
         // starts fresh, recoveries must not be spent on the earlier gap
         if answered { missingTries.wrappedValue = 0 }

@@ -191,6 +191,22 @@ final class PortalFillLoginTests: XCTestCase {
         }
     }
 
+    func testLoginDiagnosticContainsOnlyStructuralInformation() async throws {
+        try await withBrowser(html: """
+        <form><input type="email" readonly value="max@example.com">
+        <input type="password" value="fake-code" autocomplete="current-password"></form>
+        """) { browser in
+            let result = await browser.loginFormDiagnostic(onlyHost: "portal.example")
+            let diagnostic = try XCTUnwrap(result)
+            XCTAssertTrue(diagnostic.contains("\"fixedAccounts\":1"))
+            XCTAssertTrue(diagnostic.contains("\"editablePasswords\":1"))
+            XCTAssertFalse(diagnostic.contains("max@example.com"))
+            XCTAssertFalse(diagnostic.contains("fake-code"))
+            let wrongHost = await browser.loginFormDiagnostic(onlyHost: "other.example")
+            XCTAssertNil(wrongHost)
+        }
+    }
+
     func testDOMOnlyLoginDoesNotFillPasswordChangeForm() async throws {
         try await withBrowser(html: """
         <form><input name="username"><input id="pw" type="password" autocomplete="new-password"></form>
