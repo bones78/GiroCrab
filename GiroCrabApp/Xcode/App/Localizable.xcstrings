@@ -10586,6 +10586,17 @@
         }
       }
     },
+    "Bitte den zu speichernden Zugangscode eingeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please enter the access code to be stored."
+          }
+        }
+      }
+    },
     "Bitte die Anmeldung in der Advanzia-App bestätigen. Danach läuft der Abruf automatisch weiter." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10604,6 +10615,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Please enter your banking PIN."
+          }
+        }
+      }
+    },
+    "Bitte die E-Mail für die Anmeldung eingeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please enter the email address used to sign in."
           }
         }
       }
@@ -20051,6 +20073,17 @@
         }
       }
     },
+    "Gespeicherter Zugangscode (leer = unverändert)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored access code (empty = unchanged)"
+          }
+        }
+      }
+    },
     "Gespeichertes Passwort (leer = unverändert)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28021,6 +28054,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in in the browser window with your usual username, password and 2FA. GiroCrab reads the transactions directly from the portal – no API keys needed. The session is kept for later fetches."
+          }
+        }
+      }
+    },
+    "Melden Sie sich im Browser-Fenster mit Ihrer E-Mail, Ihrem Zugangscode und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in in the browser window using your email, access code and 2FA. GiroCrab reads transactions directly from the portal – no API keys are needed. The session is retained for later retrieval."
           }
         }
       }
@@ -42905,6 +42949,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Access via"
+          }
+        }
+      }
+    },
+    "Zugangscode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Access code"
           }
         }
       }
