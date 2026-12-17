@@ -39877,6 +39877,17 @@
         }
       }
     },
+    "Verbraucht %@ · Verfügbar %@ von %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Used %1$@ · Available %2$@ of %3$@"
+          }
+        }
+      }
+    },
     "Verbundene Banken" : {
       "extractionState" : "manual",
       "localizations" : {

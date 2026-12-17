@@ -44,3 +44,10 @@ test("the bank's own available figure wins, with or without a known credit line"
 test("a reported 0 is a figure, not a missing one", () => {
     assert.equal(ctx.creditLine(card({ credit_limit_cents: 500000, available_credit_cents: 0 })), "Verfügbar 0 EUR von 500000 EUR");
 });
+
+test("Amazon Visa shows used credit from the actual availability, separate from the booked balance", () => {
+    const visa = {connector: "AmazonVisa", credit_limit_cents: 500000, available_credit_cents: 470000};
+    assert.equal(ctx.creditLine(card(visa)), "Verbraucht 30000 EUR · Verfügbar 470000 EUR von 500000 EUR");
+    assert.equal(ctx.creditLine(card({...visa, available_credit_cents: null})), "Verfügbar 488000 EUR von 500000 EUR");
+    assert.equal(ctx.creditLine(card({...visa, credit_limit_cents: null})), "Verfügbar 470000 EUR");
+});

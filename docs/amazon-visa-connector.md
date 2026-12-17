@@ -60,20 +60,29 @@ Regeln, keine echten Werte.
   Abrechnungsliste (nur HTTPS) und lädt nur eine `https:`-`documentUri`.
   Cookie- und Header-Werte werden nie geloggt oder gespeichert.
 
-## Kartensaldo
+## Kartensaldo und Kreditrahmen
 
-Für den aktuellen Saldo übernimmt der Portal-Import `currentBalance` aus
-der Kartenposition mit seinem Vorzeichen (negativ = offene Schuld).
-Ein Nullwert neben `availableBalance` ist ein gemeldeter Nullsaldo. Weder
-der Saldo einer früheren Abrechnung noch der verfügbare Kreditrahmen gilt
-als aktueller Saldo. Insbesondere enthält auch der Dokumentinhalt der
-Abrechnungsliste (`composeData`) ein Feld `currentBalance` mit dem Saldo
-zum Abrechnungsstichtag. Dieser Wert wird nicht als aktueller Kartensaldo
-übernommen. Bei mehreren Antworten zählt der letzte lesbare aktuelle Saldo. Fehlt er, bleibt ein bereits bestätigter Banksaldo
-erhalten; ohne einen solchen wird der Saldo aus den Umsätzen berechnet.
-Einträge mit ausdrücklich als autorisiert oder vorgemerkt bezeichnetem
-`transactionStatusCode` zählen als Vormerkungen statt als gebuchte Umsätze.
-Die Bedeutung weiterer kurzer Statuscodes muss gesondert geprüft werden.
+Die aktuelle Kartenübersicht enthält `currentBalance` (gebuchter Saldo mit
+seinem Vorzeichen), `currentAmountAuthorized` (Verbraucht, einschließlich
+Autorisierungen), `availableAmount` (Verfügbar) und `limit` (Kreditkartenlimit)
+im selben Objekt. Die Zuordnung wurde im Portal geprüft. Verbraucht entspricht
+dort Kreditkartenlimit minus Verfügbar. Der gebuchte Saldo enthält die noch
+nicht gebuchten Autorisierungen nicht.
+
+Der Portal-Import übernimmt den gebuchten Saldo aus dieser gemeinsamen Position,
+auch wenn er null ist. Kreditrahmen und verfügbare Beträge werden in den bereits
+vorhandenen Feldern `credit_limit_cents` und `available_credit_cents` gespeichert.
+Der Kartenkopf zeigt daraus separat den verbrauchten Kreditrahmen an.
+Historische Abrechnungen (`composeData`), lose Saldenfelder und andere
+Zyklusbeträge gelten nicht als aktuelle Kartenposition. Unter mehreren
+Antworten zählt die letzte lesbare Position; fehlt der Saldo, bleibt ein
+bereits bestätigter Banksaldo erhalten.
+
+In den Umsätzen bedeutet `transactionStatusCode=AUTHORIZED` eine Vormerkung
+und `LIQUIDATED` eine gebuchte Transaktion. Eine aus einer älteren Version
+fälschlich als gebucht übernommene, weiterhin autorisierte Transaktion wird
+bei identischer Bank-ID, Konto-, Datums-, Betrags- und Währungszuordnung als
+Vormerkung umklassifiziert; ihre Notiz und weitere Nutzerdaten bleiben erhalten.
 
 ## Abrechnungsliste
 

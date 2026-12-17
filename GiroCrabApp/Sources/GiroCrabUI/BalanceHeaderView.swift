@@ -73,6 +73,13 @@ struct CardAvailability: Equatable {
     let limit: Int64?
     let isEstimated: Bool
 
+    /// Used credit including authorizations, only from an issuer's availability.
+    var used: Int64? {
+        guard !isEstimated, let limit else { return nil }
+        let (value, overflow) = limit.subtractingReportingOverflow(available)
+        return overflow ? nil : value
+    }
+
     init?(available: Int64?, limit: Int64?, balance: Int64) {
         self.limit = limit
         if let available {
@@ -295,7 +302,10 @@ struct StreamHeaderCard: View {
             Group {
                 if let limit = credit.limit {
                     let total = Money.format(limit, currency: a.currency)
-                    if credit.isEstimated && markEstimate {
+                    if a.connector == .amazonVisa, let used = credit.used {
+                        let spent = Money.format(used, currency: a.currency)
+                        Text("Verbraucht \(spent) · Verfügbar \(available) von \(total)")
+                    } else if credit.isEstimated && markEstimate {
                         Text("Verfügbar \(available) von \(total) (berechnet)")
                     } else {
                         Text("Verfügbar \(available) von \(total)")

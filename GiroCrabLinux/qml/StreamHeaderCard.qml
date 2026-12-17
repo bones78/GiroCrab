@@ -23,6 +23,11 @@ Card {
         const available = has(a.available_credit_cents) ? a.available_credit_cents
                         : limit !== null ? Math.max(0, limit + a.balance_cents) : null
         if (available === null) return ""
+        if (a.connector === "AmazonVisa" && has(a.available_credit_cents) && limit !== null
+                && Number.isSafeInteger(limit - available)) {
+            return qsTr("Verbraucht %1 · Verfügbar %2 von %3")
+                .arg(Fmt.money(limit - available, a.currency)).arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
+        }
         return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
                               : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
     }

@@ -20,4 +20,13 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(CardAvailability(available: nil, limit: 100, balance: -200)?.available, 0)
         XCTAssertNil(CardAvailability(available: nil, limit: nil, balance: 0))
     }
+    func testUsedCreditRequiresAnIssuerAmountAndLimit() {
+        XCTAssertEqual(CardAvailability(available: 480_000, limit: 500_000, balance: -15_000)?.used, 20_000)
+        XCTAssertEqual(CardAvailability(available: 0, limit: 500_000, balance: -500_000)?.used, 500_000)
+        XCTAssertEqual(CardAvailability(available: -500, limit: 500_000, balance: -500_000)?.used, 500_500)
+        XCTAssertNil(CardAvailability(available: nil, limit: 500_000, balance: -15_000)?.used)
+        XCTAssertNil(CardAvailability(available: 100, limit: nil, balance: -15_000)?.used)
+        XCTAssertNil(CardAvailability(available: Int64.min, limit: 1, balance: 0)?.used)
+    }
+
 }
