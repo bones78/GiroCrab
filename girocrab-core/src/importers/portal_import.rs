@@ -1938,7 +1938,9 @@ impl Vault {
             && crate::bank_balance::matches_stored(&*self.db()?, id)?
         {
             fetch.adjust_balances = false;
-            fetch.balances_unknown.push(account_ref(kind, connection_id));
+            fetch
+                .balances_unknown
+                .push(account_ref(kind, connection_id));
         }
         let summary = store_fetch(self, kind, connection_id, fetch)?;
         if let Some(account) = self.portal_account(kind, connection_id)? {
