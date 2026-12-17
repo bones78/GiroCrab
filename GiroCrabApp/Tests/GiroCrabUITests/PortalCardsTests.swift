@@ -102,4 +102,36 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.tradeRepublic))
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.edenred))
     }
+    func testVisaDiagnosisOnlyReturnsAllowlistedNamesAndCodes() {
+        let live = #"{"position":{"currentBalance":-123.45,"availableAmount":876.55,"currentAmountAuthorized":1000},"items":[{"transactionStatus":"AUTHORIZED","transactionStatusCode":"A","amounts":[{"totalAmount":-12.34}],"name":"PRIVATE_PERSON"},{"transactionStatus":"POSTED","amount":33}],"accountNumber":"PRIVATE_ID"}"#
+        let historical = #"{"elements":[{"statementDate":"2025-03-24","statementStatus":"PAID","composeData":{"currentBalance":123.45,"creditLimit":1000}}]}"#
+        let minorUnits = #"{"currentBalance":-12345,"availableAmount":87655,"currentAmountAuthorized":100000}"#
+        let report = VisaPortalBalanceDiagnosis.report(
+            bodies: [live, historical, minorUnits],
+            targets: [("Verbraucht", 12345), ("Verfügbar", 87655), ("Kreditkartenlimit", 100000)],
+            authorizedTarget: 1234
+        )
+        XCTAssertTrue(report.contains("currentBalance (EUR, anderes Vorzeichen; nicht als Abrechnung erkannt"))
+        XCTAssertTrue(report.contains("currentBalance (EUR, gleiches Vorzeichen; Abrechnung"))
+        XCTAssertTrue(report.contains("currentBalance (Cent, anderes Vorzeichen"))
+        XCTAssertTrue(report.contains("availableAmount (EUR, gleiches Vorzeichen"))
+        XCTAssertTrue(report.contains("currentAmountAuthorized (EUR, gleiches Vorzeichen"))
+        XCTAssertTrue(report.contains("transactionStatus=AUTHORIZED"))
+        XCTAssertTrue(report.contains("transactionStatus=POSTED"))
+        XCTAssertTrue(report.contains("Autorisierter Einzelumsatz: transactionStatus=AUTHORIZED, transactionStatusCode=A"))
+        for privateValue in ["123.45", "876.55", "1000", "12345", "PRIVATE_PERSON", "PRIVATE_ID", "2025-03-24"] {
+            XCTAssertFalse(report.contains(privateValue))
+        }
+    }
+
+    func testVisaDiagnosisDoesNotTreatBooleanAsMoney() {
+        let report = VisaPortalBalanceDiagnosis.report(
+            bodies: [#"{"currentBalance":true,"availableAmount":0,"transactionStatus":"PRIVATE_CODE"}"#],
+            targets: [("Verbraucht", 100), ("Verfügbar", 0)]
+        )
+        XCTAssertTrue(report.contains("Verbraucht: kein exakter Treffer"))
+        XCTAssertTrue(report.contains("availableAmount (Nullwert"))
+        XCTAssertFalse(report.contains("PRIVATE_CODE"))
+    }
+
 }
