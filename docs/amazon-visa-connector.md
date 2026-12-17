@@ -66,9 +66,14 @@ Für den aktuellen Saldo übernimmt der Portal-Import `currentBalance` aus
 der Kartenposition mit seinem Vorzeichen (negativ = offene Schuld).
 Ein Nullwert neben `availableBalance` ist ein gemeldeter Nullsaldo. Weder
 der Saldo einer früheren Abrechnung noch der verfügbare Kreditrahmen gilt
-als aktueller Saldo. Bei mehreren Antworten zählt der letzte lesbare
-aktuelle Saldo. Fehlt er, bleibt ein bereits bestätigter Banksaldo
+als aktueller Saldo. Insbesondere enthält auch der Dokumentinhalt der
+Abrechnungsliste (`composeData`) ein Feld `currentBalance` mit dem Saldo
+zum Abrechnungsstichtag. Dieser Wert wird nicht als aktueller Kartensaldo
+übernommen. Bei mehreren Antworten zählt der letzte lesbare aktuelle Saldo. Fehlt er, bleibt ein bereits bestätigter Banksaldo
 erhalten; ohne einen solchen wird der Saldo aus den Umsätzen berechnet.
+Einträge mit ausdrücklich als autorisiert oder vorgemerkt bezeichnetem
+`transactionStatusCode` zählen als Vormerkungen statt als gebuchte Umsätze.
+Die Bedeutung weiterer kurzer Statuscodes muss gesondert geprüft werden.
 
 ## Abrechnungsliste
 
