@@ -1443,16 +1443,34 @@ fn cards_fetch(
     out
 }
 
+/// User work that hand_over cannot safely transfer to another portal row.
+const VISA_NO_LINKED_WORK: &str = "
+    AND t.salary_flag IS NULL AND t.import_fp = ''
+    AND t.text_ms = 0 AND t.date_ms = 0 AND t.amount_ms = 0 AND t.splits_ms = 0
+    AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM document_links l
+                     WHERE l.booking_id = t.id AND l.deleted_ms IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM refund_links r
+                     WHERE r.deleted_ms IS NULL
+                       AND (r.refund_id = t.id OR r.original_id = t.id
+                         OR r.moved_from_refund_id = t.id OR r.moved_from_original_id = t.id))
+    AND NOT EXISTS (SELECT 1 FROM security_transactions s WHERE s.cash_transaction_id = t.id)";
+
 /// Before storing a Visa fetch, correct the identity of a still-authorized
 /// transaction that an older importer classified as booked. The exact bank id,
 /// account, amount, date and currency must agree; the row and its user data stay.
-/// If a hold with this identity already exists, do not overwrite either row.
+/// If a previous import already made a separate hold, withdraw only the
+/// untouched erroneous booked copy, reversibly: its bank id may be reported
+/// as a genuine booking later. No content-only matching or hard deletes.
 pub(crate) fn prepare_amazon_visa_import(
     db: &rusqlite::Connection,
     connection_id: i64,
     fetch: &FetchResult,
 ) -> Result<(), CoreError> {
-    let mut q = db.prepare_cached(
+    let mut rename = db.prepare_cached(
         "UPDATE transactions AS old SET external_id = ?1, booking_text = ?2
           WHERE old.external_id = ?3 AND old.deleted_ms IS NULL
             AND old.booking_date = ?4 AND old.amount_cents = ?5 AND old.currency = ?6
@@ -1462,11 +1480,32 @@ pub(crate) fn prepare_amazon_visa_import(
             AND NOT EXISTS (SELECT 1 FROM transactions h
                 WHERE h.account_id = old.account_id AND h.external_id = ?1)",
     )?;
+    let mut pair = db.prepare_cached(&format!(
+        "SELECT t.id, (trim(t.note) = '' AND t.checked = 0
+                        AND t.category_source != 'manual'
+                        AND t.note_ms = 0 AND t.checked_ms = 0
+                        {VISA_NO_LINKED_WORK}) FROM transactions t
+          JOIN transactions h ON h.account_id = t.account_id
+                AND h.external_id = ?1 AND h.deleted_ms IS NULL
+                AND h.booking_date = ?3 AND h.amount_cents = ?4 AND h.currency = ?5
+          JOIN accounts a ON a.id = t.account_id
+          WHERE t.external_id = ?2 AND t.deleted_ms IS NULL
+            AND t.booking_date = ?3 AND t.amount_cents = ?4 AND t.currency = ?5
+            AND a.connection_id = ?6 AND a.external_ref = ?7
+            AND a.deleted_ms IS NULL AND a.archived_unix IS NULL"
+    ))?;
+    let mut renamed = 0usize;
+    let mut withdrawn = 0u32;
+    let mut protected = 0u32;
+    let now = crate::dates::now_ms();
     for t in &fetch.transactions {
         if let Some(old_id) = t.external_id.strip_prefix(HOLD_PREFIX)
             && old_id.strip_prefix("id:").is_some_and(|id| !id.is_empty())
+            && !fetch.transactions.iter().any(|other| {
+                other.account_ref == t.account_ref && other.external_id == old_id
+            })
         {
-            q.execute(params![
+            renamed += rename.execute(params![
                 t.external_id,
                 t.booking_text,
                 old_id,
@@ -1476,8 +1515,92 @@ pub(crate) fn prepare_amazon_visa_import(
                 connection_id,
                 t.account_ref,
             ])?;
+            let found: Option<(i64, bool)> = pair
+                .query_row(
+                    params![
+                        t.external_id,
+                        old_id,
+                        t.booking_date,
+                        t.amount_cents,
+                        t.currency,
+                        connection_id,
+                        t.account_ref,
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, true)) = found {
+                crate::sync_merge::withdraw_booking(db, id, now)?;
+                withdrawn += 1;
+            } else if found.is_some() {
+                protected += 1;
+            }
         }
     }
+    // A later booking under the same bank id revives the reversible tombstone
+    // in store_fetch. Its id predates the hold, so the usual settlement
+    // heuristic (posted.id > hold.id) cannot identify the pair. Settle the
+    // exact pair before that import, but keep holds carrying user work.
+    let mut posted_pair = db.prepare_cached(&format!(
+        "SELECT old.id, t.id FROM transactions t
+          JOIN transactions old ON old.account_id = t.account_id
+               AND old.external_id = ?1 AND old.advanzia_hold_ms < 0
+               AND old.deleted_ms = -old.advanzia_hold_ms
+          JOIN accounts a ON a.id = t.account_id
+          WHERE t.external_id = ?2 AND t.deleted_ms IS NULL
+            AND t.currency = ?3 AND old.currency = ?3
+            AND (trim(old.note) = '' OR trim(t.note) = '' OR old.note = t.note)
+            AND (old.category_source != 'manual' OR t.category_source != 'manual'
+                 OR old.category_id IS t.category_id)
+            AND a.connection_id = ?4 AND a.external_ref = ?5
+            AND a.deleted_ms IS NULL AND a.archived_unix IS NULL
+            {VISA_NO_LINKED_WORK}"
+    ))?;
+    let mut settled = 0u32;
+    for t in &fetch.transactions {
+        if t.external_id
+            .strip_prefix("id:")
+            .is_some_and(|id| !id.is_empty())
+        {
+            let hold_id = format!("{HOLD_PREFIX}{}", t.external_id);
+            if fetch.transactions.iter().any(|other| {
+                other.account_ref == t.account_ref && other.external_id == hold_id
+            }) {
+                continue;
+            }
+            let found: Option<(i64, i64)> = posted_pair
+                .query_row(
+                    params![
+                        t.external_id,
+                        hold_id,
+                        t.currency,
+                        connection_id,
+                        t.account_ref,
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((old, hold)) = found
+                && crate::sync_merge::restore_withdrawn_booking(db, old, now)?
+            {
+                // The retired copy had no manual category. Prefer a
+                // category the user assigned to its hold over a rule.
+                db.execute(
+                    "UPDATE transactions SET category_id = NULL, category_source = 'none',
+                             rule_id = NULL
+                      WHERE id = ?1 AND category_source != 'manual'
+                        AND EXISTS (SELECT 1 FROM transactions
+                            WHERE id = ?2 AND category_source = 'manual')",
+                    params![old, hold],
+                )?;
+                hand_over(db, hold, old)?;
+                settled += 1;
+            }
+        }
+    }
+    crate::depot_debug::log(&format!(
+        "portal Visa authorization repair: renamed={renamed} withdrawn={withdrawn} protected={protected} settled={settled}"
+    ));
     Ok(())
 }
 
@@ -2978,6 +3101,123 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn openbank_repairs_existing_duplicate_and_revives_it_when_posted() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-duplicate");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000}]}"#;
+        let old = r#"{"elements":[
+            {"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+            {"id":"T2","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}
+        ]}"#;
+        let pending = r#"{"elements":[
+            {"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},
+            {"id":"T2","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},
+            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED"}
+        ]}"#;
+        v.clone()
+            .import_portal_capture(conn, vec![old.into(), position.into()], "[]".into())
+            .unwrap();
+        // Reproduce a vault that already imported both forms before the repair.
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                    amount_cents, currency, counterparty, booking_text)
+                 SELECT account_id, 'pending-hold-portal-' || external_id, booking_date,
+                    value_date, amount_cents, currency, counterparty, 'Kartenumsatz (vorgemerkt)'
+                   FROM transactions WHERE external_id IN ('id:T1', 'id:T2')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE transactions SET note = 'Geschützte Notiz' WHERE external_id = 'id:T2'",
+                [],
+            )
+            .unwrap();
+        }
+        let live_ids = || {
+            let db = v.db().unwrap();
+            let mut q = db
+                .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL ORDER BY external_id")
+                .unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        for _ in 0..2 {
+            v.clone()
+                .import_portal_capture(conn, vec![pending.into(), position.into()], "[]".into())
+                .unwrap();
+            assert_eq!(
+                live_ids(),
+                [
+                    "id:T2",
+                    "id:T3",
+                    "pending-hold-portal-id:T1",
+                    "pending-hold-portal-id:T2"
+                ]
+            );
+        }
+        {
+            let db = v.db().unwrap();
+            let reversible: bool = db
+                .query_row(
+                    "SELECT advanzia_hold_ms < 0 AND deleted_ms = -advanzia_hold_ms
+                       FROM transactions WHERE external_id = 'id:T1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(reversible);
+            db.execute(
+                "UPDATE transactions SET note = 'Testnotiz' WHERE external_id = 'pending-hold-portal-id:T1'",
+                [],
+            )
+            .unwrap();
+        }
+        // The bank can subsequently post under the very same id. Despite the
+        // old row preceding the hold, it must revive, not disappear forever.
+        let posted = pending.replace(
+            r#""id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED""#,
+            r#""id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED""#,
+        );
+        for _ in 0..2 {
+            v.clone()
+                .import_portal_capture(conn, vec![posted.clone(), position.into()], "[]".into())
+                .unwrap();
+        }
+        assert_eq!(
+            live_ids(),
+            ["id:T1", "id:T2", "id:T3", "pending-hold-portal-id:T2"]
+        );
+        let db = v.db().unwrap();
+        let note: String = db
+            .query_row(
+                "SELECT note FROM transactions WHERE external_id = 'id:T1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "Testnotiz");
+        let note: String = db
+            .query_row(
+                "SELECT note FROM transactions WHERE external_id = 'id:T2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "Geschützte Notiz");
     }
 
     #[test]
