@@ -386,6 +386,20 @@ fn item_is_pending(obj: &serde_json::Map<String, Value>, p: &Parsed, kind: Conne
     {
         return true;
     }
+    // Open Bank's transaction list also uses transactionStatusCode. Only
+    // recognise explicit status words; opaque codes need portal verification.
+    if kind == ConnectorKind::AmazonVisa
+        && get_ci(obj, &["transactionstatuscode"])
+            .and_then(value_text)
+            .is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "authorized" | "authorised" | "autorisiert" | "pending" | "pdng" | "vorgemerkt"
+                )
+            })
+    {
+        return true;
+    }
     kind == ConnectorKind::AmericanExpress
         && p.id.as_deref().is_some_and(|id| {
             id.len() >= 11 && id.starts_with('P') && id[1..].chars().all(|c| c.is_ascii_digit())
@@ -455,12 +469,24 @@ fn is_balance_summary(o: &serde_json::Map<String, Value>) -> bool {
     o.keys().filter(|k| norm_key(k).contains("balance")).count() >= 3
 }
 
-fn find_key<'a>(v: &'a Value, key: &str, position_zero: bool) -> Option<&'a Value> {
+/// Open Bank puts its balance at a statement's closing date into the statement
+/// document too (see the anonymized sample in portal_statements.rs). It must
+/// not be mistaken for the current card position just because the key matches.
+fn is_openbank_statement(o: &serde_json::Map<String, Value>) -> bool {
+    let has = |key| o.keys().any(|k| norm_key(k) == key);
+    (has("statementdate") && (has("statementstatus") || has("documentid")))
+        || (has("settlementperiod") && has("documentdate"))
+}
+
+fn find_key<'a>(v: &'a Value, key: &str, openbank_position: bool) -> Option<&'a Value> {
     match v {
         Value::Object(o) => {
+            if openbank_position && is_openbank_statement(o) {
+                return None;
+            }
             // Open Bank's card position has currentBalance next to availableBalance.
             // A paid card reports 0 there, even when there are only two balance fields.
-            let zero_counts = if position_zero {
+            let zero_counts = if openbank_position {
                 o.keys().any(|k| norm_key(k) == "availablebalance")
             } else {
                 is_balance_summary(o)
@@ -470,9 +496,11 @@ fn find_key<'a>(v: &'a Value, key: &str, position_zero: bool) -> Option<&'a Valu
             }) {
                 return Some(x);
             }
-            o.values().find_map(|x| find_key(x, key, position_zero))
+            o.iter()
+                .filter(|(k, _)| !openbank_position || norm_key(k) != "composedata")
+                .find_map(|(_, x)| find_key(x, key, openbank_position))
         }
-        Value::Array(a) => a.iter().find_map(|x| find_key(x, key, position_zero)),
+        Value::Array(a) => a.iter().find_map(|x| find_key(x, key, openbank_position)),
         _ => None,
     }
 }
@@ -2687,6 +2715,16 @@ mod tests {
     }
 
     #[test]
+    fn openbank_explicit_authorization_status_is_not_a_posted_booking() {
+        let body = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},{"id":"T2","date":"2025-04-04","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-5.50}],"transactionStatusCode":"BOOKED"}]}"#;
+        let capture = parse_capture(&[body.into()], ConnectorKind::AmazonVisa);
+        assert_eq!(capture.pending.len(), 1);
+        assert_eq!(capture.pending[0].id.as_deref(), Some("T1"));
+        assert_eq!(capture.posted.len(), 1);
+        assert_eq!(capture.posted[0].id.as_deref(), Some("T2"));
+    }
+
+    #[test]
     fn openbank_current_balance_wins_over_statements() {
         let statement = r#"{"statementBalanceAmount":456.78}"#;
         let position = r#"{"cards":[{"currentBalance":-123.45,"availableBalance":876.55,"statementBalanceAmount":456.78}]}"#;
@@ -2699,6 +2737,30 @@ mod tests {
             assert_eq!(parse_json_bodies(&bodies, kind).1, Some(-12345));
         }
         assert_eq!(parse_json_bodies(&[statement.into()], kind).1, None);
+    }
+
+    #[test]
+    fn openbank_ignores_statement_current_balance() {
+        // Shape of a paid statement in the Open Bank statements list, with invented values.
+        // Its composeData.currentBalance is the amount at the old closing date.
+        let statement = r#"{"elements":[{"statementDate":"2025-03-24","statementStatus":"PAID","composeData":{"documentDate":"2025-03-25","settlementPeriod":"2025-03-24","currentBalance":456.78,"availableBalance":543.22,"creditLimit":1000}}]}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableBalance":876.55}]}"#;
+        let composed = r#"{"composeData":{"currentBalance":456.78,"availableBalance":543.22}}"#;
+        let detail = r#"{"documentDate":"2025-03-25","settlementPeriod":"2025-03-24","currentBalance":456.78,"availableBalance":543.22}"#;
+        let kind = ConnectorKind::AmazonVisa;
+        for body in [statement, composed, detail] {
+            assert_eq!(parse_json_bodies(&[body.into()], kind).1, None);
+            assert_eq!(
+                parse_json_bodies(&[position.into(), body.into()], kind).1,
+                Some(-12345)
+            );
+            assert_eq!(
+                parse_json_bodies(&[body.into(), position.into()], kind).1,
+                Some(-12345)
+            );
+        }
+        let combined = format!(r#"{{"statementList":{statement},"position":{position}}}"#);
+        assert_eq!(parse_json_bodies(&[combined], kind).1, Some(-12345));
     }
 
     #[test]
