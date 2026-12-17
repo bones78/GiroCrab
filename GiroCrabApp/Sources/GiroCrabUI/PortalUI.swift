@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import CryptoKit
+import CoreFoundation
 import UniformTypeIdentifiers
 import GiroCrabCore
 
@@ -1393,6 +1394,132 @@ struct PortalWebView: UIViewRepresentable {
 
 // MARK: - Sheet
 
+// Temporary test-app helper: compare explicitly entered portal amounts in memory.
+// Only allowlisted field names, relative sign/unit and booking enums leave this function.
+enum VisaPortalBalanceDiagnosis {
+    private static let amountFields = [
+        "amount", "availableAmount", "availableBalance", "creditLimit", "creditLimitAmount",
+        "currentAmountAuthorized", "currentBalance", "historicalGainedBalance",
+        "historicalGainedBalanceIso", "historicalTotalConsumedBalance",
+        "historicalTotalConsumedBalanceIso", "lastStmtBalance", "limit", "outstandingBalance",
+        "signedAmount", "statementBalance", "totalAmount", "totalCycleAmountToDate",
+        "usedAmount", "consumedAmount", "authorizedAmount", "pendingAmount"
+    ]
+    private static let statusFields = [
+        "status", "transactionStatus", "transaction_status", "operationStatus", "bookingStatus",
+        "authorizationStatus", "accountingStatus", "settlementStatus", "postingStatus",
+        "movementStatus", "transactionState", "state", "statusCode", "transactionStatusCode",
+        "transactionType", "operationType", "type"
+    ]
+    private static let bookingCodes: Set<String> = [
+        "AUTHORIZED", "AUTHORISED", "AUTHORIZATION", "AUTHORISATION", "AUTORISIERT", "AUTH",
+        "PENDING", "PDNG", "VORGEMERKT", "BOOKED", "BOOK", "GEBUCHT", "SETTLED", "POSTED",
+        "COMPLETED", "CONFIRMED", "APPROVED", "CAPTURED", "ACCOUNTED", "PROCESSED",
+        "LIQUIDATED", "DECLINED", "REJECTED", "CANCELLED", "CANCELED", "UNBOOKED"
+    ]
+
+    static func report(bodies: [String], targets: [(String, Int64)], authorizedTarget: Int64? = nil) -> String {
+        var matches = Array(repeating: Set<String>(), count: targets.count)
+        var statuses = Set<String>()
+        var authorizedStatuses = Set<String>()
+        var groups = Set<String>()
+        func decimal(_ value: Any?) -> Decimal? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            return Decimal(string: number.stringValue, locale: Locale(identifier: "en_US_POSIX"))
+        }
+        func matchesAmount(_ raw: Decimal, cents: Int64) -> Bool {
+            let target = Decimal(cents)
+            return raw * 100 == target || raw * 100 == -target || raw == target || raw == -target
+        }
+        func transactionAmounts(_ object: [String: Any]) -> [Decimal] {
+            var amounts = ["amount", "signedAmount", "totalAmount"].compactMap { decimal(object[$0]) }
+            if let nested = object["amounts"] as? [[String: Any]] {
+                for entry in nested {
+                    amounts += ["amount", "signedAmount", "totalAmount"].compactMap { decimal(entry[$0]) }
+                }
+            }
+            return amounts
+        }
+        func statusLabel(_ object: [String: Any], key: String) -> String? {
+            if let code = object[key] as? String {
+                let upper = code.uppercased()
+                if bookingCodes.contains(upper) { return "\(key)=\(upper)" }
+                // A short code in an explicitly named status-code field, not arbitrary portal text.
+                if key.hasSuffix("Code"), (1...3).contains(upper.count),
+                   upper.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }) {
+                    return "\(key)=\(upper)"
+                }
+            }
+            if key.hasSuffix("Code"), let code = decimal(object[key]), code >= 0, code <= 999,
+               let integer = Int(NSDecimalNumber(decimal: code).stringValue) {
+                return "\(key)=\(integer)"
+            }
+            return nil
+        }
+        func walk(_ value: Any, historical: Bool) {
+            if let object = value as? [String: Any] {
+                let old = historical || (object["statementDate"] != nil &&
+                    (object["statementStatus"] != nil || object["documentId"] != nil)) ||
+                    (object["settlementPeriod"] != nil && object["documentDate"] != nil)
+                let fields = amountFields.filter { object[$0] != nil }
+                let context = old ? "Abrechnung" : "nicht als Abrechnung erkannt"
+                let group = "\(context); Gruppe: \(fields.joined(separator: ", "))"
+                if fields.contains("currentBalance") || fields.contains("availableAmount") ||
+                    fields.contains("currentAmountAuthorized") {
+                    groups.insert(group)
+                }
+                for key in fields {
+                    guard let raw = decimal(object[key]) else { continue }
+                    for (i, target) in targets.enumerated() {
+                        let cents = Decimal(target.1)
+                        let scale: String
+                        if raw == 0 && cents == 0 {
+                            scale = "Nullwert"
+                        } else if raw * 100 == cents {
+                            scale = "EUR, gleiches Vorzeichen"
+                        } else if raw * 100 == -cents {
+                            scale = "EUR, anderes Vorzeichen"
+                        } else if raw == cents {
+                            scale = "Cent, gleiches Vorzeichen"
+                        } else if raw == -cents {
+                            scale = "Cent, anderes Vorzeichen"
+                        } else {
+                            continue
+                        }
+                        matches[i].insert("\(key) (\(scale); \(group))")
+                    }
+                }
+                let codes = statusFields.compactMap { statusLabel(object, key: $0) }
+                statuses.formUnion(codes)
+                if let target = authorizedTarget, !codes.isEmpty,
+                   transactionAmounts(object).contains(where: { matchesAmount($0, cents: target) }) {
+                    authorizedStatuses.formUnion(codes)
+                }
+                for (key, child) in object {
+                    walk(child, historical: old || key.lowercased() == "composedata")
+                }
+            } else if let array = value as? [Any] {
+                for child in array { walk(child, historical: historical) }
+            }
+        }
+        for body in bodies {
+            guard let data = body.data(using: .utf8),
+                  let value = try? JSONSerialization.jsonObject(with: data) else { continue }
+            walk(value, historical: false)
+        }
+        var lines = targets.enumerated().map { i, target in
+            "\(target.0): " + (matches[i].isEmpty ? "kein exakter Treffer" : matches[i].sorted().joined(separator: "\n  "))
+        }
+        lines.append("Saldogruppen: " + (groups.isEmpty ? "keine" : groups.sorted().joined(separator: "\n  ")))
+        lines.append("Buchungsstatus: " + (statuses.isEmpty ? "keine bekannten Statuscodes" : statuses.sorted().joined(separator: ", ")))
+        if authorizedTarget != nil {
+            lines.append("Autorisierter Einzelumsatz: " + (authorizedStatuses.isEmpty
+                ? "kein Status-Treffer" : authorizedStatuses.sorted().joined(separator: ", ")))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 struct PortalWebSheet: View {
     @Environment(\.reportRedaction) private var redaction
     @Environment(AppModel.self) private var model
@@ -1402,6 +1529,88 @@ struct PortalWebSheet: View {
     @State private var busy = false
     @State private var importing = false
     @State private var recognized = 0
+    @State private var visaUsed = ""
+    @State private var visaAvailable = ""
+    @State private var visaLimit = ""
+    @State private var visaGiroBalance = ""
+    @State private var visaAuthorized = ""
+    @State private var visaDiagnosisResult = ""
+
+    /// Deliberately unavailable in the regular app, even with the environment flag.
+    private var visaDiagnosisEnabled: Bool {
+        AppVariant.isTest && model.options.developer && connection.connector == .amazonVisa &&
+            ProcessInfo.processInfo.environment["GIROCRAB_VISA_BALANCE_DIAGNOSIS"] == "1"
+    }
+
+    private func visaDiagnosticField(_ label: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: label).appFont(.caption)
+            TextField("0,00", text: text)
+                .textFieldStyle(.roundedBorder)
+                .sensitive(.amounts)
+                .accessibilityLabel(Text(verbatim: label))
+        }
+    }
+
+    private var visaDiagnosisPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Saldo-Diagnose (nur Test-App)").appFont(.headline)
+            Text("Auf der Kartenübersicht die drei Beträge ablesen und hier eingeben. Danach im Portal die Umsätze öffnen, damit auch die Buchungsstatus vorliegen. Es wird nichts importiert oder protokolliert.")
+                .appFont(.caption)
+            HStack {
+                visaDiagnosticField("Verbraucht", text: $visaUsed)
+                visaDiagnosticField("Verfügbar", text: $visaAvailable)
+                visaDiagnosticField("Kreditkartenlimit", text: $visaLimit)
+            }
+            HStack {
+                visaDiagnosticField("GiroCrab-Saldo (optional)", text: $visaGiroBalance)
+                visaDiagnosticField("Autorisierter Einzelumsatz (optional)", text: $visaAuthorized)
+            }
+            Button("Feldnamen vergleichen") {
+                guard !visaUsed.isEmpty, !visaAvailable.isEmpty, !visaLimit.isEmpty,
+                      let used = Money.parseCents(visaUsed),
+                      let available = Money.parseCents(visaAvailable),
+                      let limit = Money.parseCents(visaLimit) else {
+                    visaDiagnosisResult = "Bitte drei gültige Portalbeträge eingeben."
+                    return
+                }
+                var targets = [("Verbraucht", used), ("Verfügbar", available), ("Kreditkartenlimit", limit)]
+                if !visaGiroBalance.isEmpty {
+                    guard let giro = Money.parseCents(visaGiroBalance) else {
+                        visaDiagnosisResult = "Bitte einen gültigen GiroCrab-Saldo eingeben oder das Feld frei lassen."
+                        return
+                    }
+                    targets.append(("GiroCrab-Saldo", giro))
+                }
+                var authorized: Int64?
+                if !visaAuthorized.isEmpty {
+                    guard let value = Money.parseCents(visaAuthorized) else {
+                        visaDiagnosisResult = "Bitte einen gültigen autorisierten Einzelumsatz eingeben oder das Feld frei lassen."
+                        return
+                    }
+                    authorized = value
+                }
+                visaDiagnosisResult = browser.bodies.isEmpty
+                    ? "Noch keine passenden Portalantworten. Kartenübersicht neu laden."
+                    : VisaPortalBalanceDiagnosis.report(bodies: browser.bodies, targets: targets, authorizedTarget: authorized)
+                visaUsed = ""
+                visaAvailable = ""
+                visaLimit = ""
+                visaGiroBalance = ""
+                visaAuthorized = ""
+            }
+            if !visaDiagnosisResult.isEmpty {
+                ScrollView {
+                    Text(verbatim: visaDiagnosisResult)
+                        .appFont(.caption)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 150)
+            }
+        }
+        .padding(12)
+    }
     @State private var lastChange = Date()
     @State private var lastSeenCount = 0
     /// Bookings stored so far while the sheet stays open for older history.
@@ -1527,17 +1736,23 @@ struct PortalWebSheet: View {
                     }
                 }
             Divider()
+            if visaDiagnosisEnabled && browser.onPortal && !browser.onLoginPage {
+                visaDiagnosisPanel
+                Divider()
+            }
             HStack {
                 Button(importedCount > 0 ? "Fertig" : "Abbrechen", role: .cancel) { requestClose() }
                     .keyboardShortcut(.cancelAction)
-                if connection.connector.portalHasBillingPeriods && !browsingHistory {
+                if !visaDiagnosisEnabled && connection.connector.portalHasBillingPeriods && !browsingHistory {
                     Button { browsingHistory = true } label: {
                         Label("Ältere Abrechnungen laden", systemImage: "clock.arrow.circlepath")
                     }
                     .help("Lässt dieses Fenster offen, damit Sie im Portal frühere Abrechnungszeiträume öffnen können.")
                 }
-                Button { importing = true } label: { Label("CSV- oder PDF-Kontoauszug importieren …", systemImage: "doc.badge.plus") }
-                if connection.connector == .americanExpress || connection.connector == .amazonVisa,
+                if !visaDiagnosisEnabled {
+                    Button { importing = true } label: { Label("CSV- oder PDF-Kontoauszug importieren …", systemImage: "doc.badge.plus") }
+                }
+                if !visaDiagnosisEnabled, connection.connector == .americanExpress || connection.connector == .amazonVisa,
                    !browser.onLoginPage, browser.onPortal {
                     Button {
                         statementsLoadedByHand = true
@@ -1550,7 +1765,7 @@ struct PortalWebSheet: View {
                 }
                 // Developer tool, hidden from everyday use (--developer). Also offered on
                 // the login page: the dump records `on_login_page` itself.
-                if model.options.developer && recognized == 0 {
+                if !visaDiagnosisEnabled && model.options.developer && recognized == 0 {
                     Button("Portal-Struktur prüfen") { Task { await dumpSchema() } }
                         .help("Speichert nur Feldnamen und Typen (keine Werte) nach /tmp/girocrab-portal-schema.json")
                 }
@@ -1558,7 +1773,7 @@ struct PortalWebSheet: View {
                 Button("Umsätze übernehmen (\(recognized) erkannt)") { Task { await attempt(fromButton: true) } }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy || recognized == 0 || cardsPending)
+                    .disabled(visaDiagnosisEnabled || busy || recognized == 0 || cardsPending)
             }
             .padding(12)
         }
@@ -1590,6 +1805,9 @@ struct PortalWebSheet: View {
                         missingTries: $loginAttempt.missingTries, requireLoginForm: !urlLogin)
                 }
                 let away = loginPage || domLogin == nil || browser.onLoginPage || !browser.onPortal
+                // Keep the overview and all manual navigation open. In diagnostic mode
+                // neither the automatic importer nor automatic pagination may run.
+                if visaDiagnosisEnabled { continue }
                 // Edenred: start the sign-in from the start page (an open SSO session signs in on
                 // its own), then open the card's transaction history, which loads the bookings.
                 if connection.connector == .edenred, !away, !browser.loading, let here = browser.currentURL {
