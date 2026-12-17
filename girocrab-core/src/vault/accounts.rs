@@ -728,7 +728,9 @@ impl Vault {
             .iter_mut()
             .filter(|a| a.balance_cents == 0 && derives_open_card_balance(a))
         {
-            if let Some(open) = crate::connectors::card_open_balance(db, a.id)? {
+            if !amazon_visa_reported_zero(db, a)?
+                && let Some(open) = crate::connectors::card_open_balance(db, a.id)?
+            {
                 a.balance_cents = open;
             }
         }
@@ -744,6 +746,16 @@ fn derives_open_card_balance(a: &Account) -> bool {
         && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
         && a.transaction_count > 0
         && !(a.balance_derived && a.opening_balance_cents.is_some())
+}
+
+/// Amazon Visa can report a real zero in the card position. Only suppress the
+/// legacy open-amount fallback for an actual bank observation of the stored zero,
+/// not for cards without a reported balance (including derived PSD2 balances).
+fn amazon_visa_reported_zero(db: &rusqlite::Connection, a: &Account) -> Result<bool, CoreError> {
+    if a.connector != Some(ConnectorKind::AmazonVisa) || a.balance_derived {
+        return Ok(false);
+    }
+    crate::bank_balance::matches_stored(db, a.id)
 }
 
 /// The balance of an account with a balance from the bank at the end of `today`: where
@@ -762,7 +774,7 @@ pub(crate) fn bank_balance_today(
             [a.id],
             |r| r.get(0),
         )?;
-        if stored == 0 {
+        if stored == 0 && !amazon_visa_reported_zero(db, a)? {
             let mut st = db.prepare_cached(
                 "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
                  FROM transactions t JOIN accounts a ON a.id = t.account_id

@@ -60,6 +60,16 @@ Regeln, keine echten Werte.
   Abrechnungsliste (nur HTTPS) und lädt nur eine `https:`-`documentUri`.
   Cookie- und Header-Werte werden nie geloggt oder gespeichert.
 
+## Kartensaldo
+
+Für den aktuellen Saldo übernimmt der Portal-Import `currentBalance` aus
+der Kartenposition mit seinem Vorzeichen (negativ = offene Schuld).
+Ein Nullwert neben `availableBalance` ist ein gemeldeter Nullsaldo. Weder
+der Saldo einer früheren Abrechnung noch der verfügbare Kreditrahmen gilt
+als aktueller Saldo. Bei mehreren Antworten zählt der letzte lesbare
+aktuelle Saldo. Fehlt er, bleibt ein bereits bestätigter Banksaldo
+erhalten; ohne einen solchen wird der Saldo aus den Umsätzen berechnet.
+
 ## Abrechnungsliste
 
 * Die SPA lädt die Kontoauszugs-Liste von der Portal-API. Jeder Eintrag enthält

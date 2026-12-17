@@ -455,18 +455,24 @@ fn is_balance_summary(o: &serde_json::Map<String, Value>) -> bool {
     o.keys().filter(|k| norm_key(k).contains("balance")).count() >= 3
 }
 
-fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+fn find_key<'a>(v: &'a Value, key: &str, position_zero: bool) -> Option<&'a Value> {
     match v {
         Value::Object(o) => {
-            let zero_counts = is_balance_summary(o);
+            // Open Bank's card position has currentBalance next to availableBalance.
+            // A paid card reports 0 there, even when there are only two balance fields.
+            let zero_counts = if position_zero {
+                o.keys().any(|k| norm_key(k) == "availablebalance")
+            } else {
+                is_balance_summary(o)
+            };
             if let Some((_, x)) = o.iter().find(|(k, x)| {
                 norm_key(k) == key && value_cents(x).is_some_and(|c| c != 0 || zero_counts)
             }) {
                 return Some(x);
             }
-            o.values().find_map(|x| find_key(x, key))
+            o.values().find_map(|x| find_key(x, key, position_zero))
         }
-        Value::Array(a) => a.iter().find_map(|x| find_key(x, key)),
+        Value::Array(a) => a.iter().find_map(|x| find_key(x, key, position_zero)),
         _ => None,
     }
 }
@@ -484,8 +490,17 @@ fn find_balance(v: &Value, kind: ConnectorKind) -> Option<(String, i64)> {
             c
         }
     };
+    // Open Bank's currentBalance is the live card balance, not an earlier
+    // billing-cycle amount or the remaining credit limit. If absent, the
+    // balance is unknown. Amex deliberately uses statement_balance_amount.
+    if kind == ConnectorKind::AmazonVisa {
+        return find_key(v, "currentbalance", true)
+            .and_then(value_cents)
+            .filter(|c| (-MAX_PORTAL_CENTS..=MAX_PORTAL_CENTS).contains(c))
+            .map(|c| ("currentbalance".into(), c));
+    }
     for key in BALANCE_KEYS {
-        if let Some(c) = find_key(v, key).and_then(value_cents) {
+        if let Some(c) = find_key(v, key, false).and_then(value_cents) {
             return Some((key.to_string(), owed(c)));
         }
     }
@@ -697,9 +712,9 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
         };
         walk(&v, kind, false, &mut c);
         card_directory(&v, &mut cards);
-        // Edenred reloads its card list while the portal is open: the latest
-        // reported balance counts; a body without one keeps the earlier one.
-        if kind == ConnectorKind::Edenred {
+        // Edenred and Open Bank reload the card position while the portal is
+        // open: the latest reported balance counts; a body without one keeps it.
+        if matches!(kind, ConnectorKind::Edenred | ConnectorKind::AmazonVisa) {
             if let Some(b) = find_balance(&v, kind) {
                 c.balance = Some(b);
             }
@@ -1914,7 +1929,17 @@ impl Vault {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
         }
-        let fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
+        let mut fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
+        // Missing Open Bank position data must not replace an observed bank balance
+        // with a sum of the imported bookings. New/derived cards still use that sum.
+        if kind == ConnectorKind::AmazonVisa
+            && balance.is_none()
+            && let Some(id) = self.portal_account(kind, connection_id)?
+            && crate::bank_balance::matches_stored(&*self.db()?, id)?
+        {
+            fetch.adjust_balances = false;
+            fetch.balances_unknown.push(account_ref(kind, connection_id));
+        }
         let summary = store_fetch(self, kind, connection_id, fetch)?;
         if let Some(account) = self.portal_account(kind, connection_id)? {
             let db = self.db()?;
@@ -2657,6 +2682,88 @@ mod tests {
         assert_eq!(p[1].cents, 5000);
         assert_eq!(p[2].cents, -550);
         assert_eq!(bal, Some(-12345));
+    }
+
+    #[test]
+    fn openbank_current_balance_wins_over_statements() {
+        let statement = r#"{"statementBalanceAmount":456.78}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableBalance":876.55,"statementBalanceAmount":456.78}]}"#;
+        let kind = ConnectorKind::AmazonVisa;
+        for bodies in [
+            vec![statement.into(), position.into()],
+            vec![position.into(), statement.into()],
+            vec![position.into()],
+        ] {
+            assert_eq!(parse_json_bodies(&bodies, kind).1, Some(-12345));
+        }
+        assert_eq!(parse_json_bodies(&[statement.into()], kind).1, None);
+    }
+
+    #[test]
+    fn openbank_current_balance_updates_and_accepts_zero() {
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableBalance":876.55}]}"#;
+        let paid = r#"{"cards":[{"currentBalance":0,"availableBalance":1000}]}"#;
+        let incomplete = r#"{"cards":[{"currentBalance":null,"availableBalance":1000}]}"#;
+        let credit = r#"{"cards":[{"currentBalance":12.34,"availableBalance":1012.34}]}"#;
+        let placeholder = r#"{"currentBalance":0}"#;
+        let kind = ConnectorKind::AmazonVisa;
+        assert_eq!(
+            parse_json_bodies(
+                &[position.into(), incomplete.into(), placeholder.into()],
+                kind,
+            )
+            .1,
+            Some(-12345)
+        );
+        assert_eq!(
+            parse_json_bodies(&[position.into(), paid.into(), incomplete.into()], kind).1,
+            Some(0)
+        );
+        assert_eq!(parse_json_bodies(&[incomplete.into()], kind).1, None);
+        assert_eq!(
+            parse_json_bodies(&[paid.into(), credit.into()], kind).1,
+            Some(1234)
+        );
+    }
+
+    #[test]
+    fn openbank_reported_balance_is_the_displayed_balance() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-balance");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let tx = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}]}"#;
+        let statement = r#"{"statementBalanceAmount":456.78}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableBalance":876.55}]}"#;
+        let paid = r#"{"cards":[{"currentBalance":0,"availableBalance":1000}]}"#;
+        for (body, expected) in [
+            (statement, -1999), // no live balance yet: derived from bookings
+            (position, -12345),
+            (statement, -12345), // no usable balance this time: keep the bank value
+            (paid, 0),
+            (statement, 0),
+            (paid, 0),
+        ] {
+            v.clone()
+                .import_portal_capture(
+                    conn,
+                    vec![tx.into(), statement.into(), body.into()],
+                    "[]".into(),
+                )
+                .unwrap();
+            let accounts = v.list_accounts().unwrap();
+            assert_eq!(accounts.len(), 1);
+            assert_eq!(accounts[0].balance_cents, expected);
+            assert_eq!(accounts[0].transaction_count, 1);
+            let history = v.balance_history(vec![accounts[0].id], 3).unwrap();
+            assert_eq!(history.last().unwrap().balance_cents, expected);
+        }
     }
 
     #[test]
