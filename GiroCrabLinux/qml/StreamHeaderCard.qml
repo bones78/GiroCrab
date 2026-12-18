@@ -23,18 +23,23 @@ Card {
         const available = has(a.available_credit_cents) ? a.available_credit_cents
                         : limit !== null ? Math.max(0, limit + a.balance_cents) : null
         if (available === null) return ""
-        if (a.connector === "AmazonVisa" && has(a.available_credit_cents) && limit !== null
-                && Number.isSafeInteger(limit - available)) {
-            return qsTr("Verbraucht %1 · Verfügbar %2 von %3")
-                .arg(Fmt.money(limit - available, a.currency)).arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
-        }
         return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
                               : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
     }
+    // Presentation only; totals, sidebar balances and charts retain the booked amount.
+    function visaUsedCredit(a) {
+        if (!a || a.connector !== "AmazonVisa" || !Number.isSafeInteger(a.credit_limit_cents)
+                || !Number.isSafeInteger(a.available_credit_cents)) return null
+        const used = a.credit_limit_cents - a.available_credit_cents
+        return Number.isSafeInteger(used) ? used : null
+    }
+    readonly property var visaUsed: visaUsedCredit(account)
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }
         : isOfflineLoan && AppModel.headerBalance && !AppModel.headerTotalSplit
         ? { label: qsTr("Restschuld"), cents: -account.balance_cents }
+        : AppModel.headerBalance && visaUsed !== null
+        ? { label: qsTr("Verbraucht"), cents: visaUsed }
         : AppModel.headerBalance
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
@@ -163,12 +168,14 @@ Card {
                 // "<Label> kopieren" on the balance
                 TapHandler {
                     acceptedButtons: Qt.RightButton
+                    enabled: AppModel.isUnlocked && AppModel.allowsBookingCopy
                     onTapped: balanceCopyMenu.popup()
                 }
                 AppMenu {
                     id: balanceCopyMenu
                     AppMenuItem { text: card.balance ? qsTr("%1 kopieren").arg(card.balance.label) : ""; icon.name: SF.icon("doc.on.doc")
-                               onTriggered: AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) }
+                               enabled: AppModel.isUnlocked && AppModel.allowsBookingCopy
+                               onTriggered: { if (AppModel.isUnlocked && AppModel.allowsBookingCopy && card.balance) AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) } }
                 }
                 Text {
                     Layout.alignment: Qt.AlignRight
@@ -177,7 +184,7 @@ Card {
                     color: card.account && card.account.kind === "Loan" ? HeaderBand.loan : HeaderBand.text
                     Sensitive { amounts: true }
                 }
-                Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+                Text { visible: !card.compact || (!card.selectedItem && card.visaUsed !== null); Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
                 // BalanceHeaderView.swift: the credit line the issuer reports (#1143, #2626)
                 Text {
                     readonly property string line: card.compact || card.selectedItem ? "" : card.creditLine(card.account)

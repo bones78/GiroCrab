@@ -19,7 +19,8 @@ function bodyAfter(marker) {
 const ctx = { qsTr: s => s, Fmt: { money: (c, cur) => `${c} ${cur}` } };
 vm.createContext(ctx);
 vm.runInContext(`String.prototype.arg = function (v) { return this.replace(/%\\d/, v) };
-function creditLine(a) {${bodyAfter("function creditLine(a)")}}`, ctx);
+function creditLine(a) {${bodyAfter("function creditLine(a)")}}
+function visaUsedCredit(a) {${bodyAfter("function visaUsedCredit(a)")}}`, ctx);
 const card = (o = {}) => ({ balance_cents: -12000, currency: "EUR", credit_limit_cents: null, available_credit_cents: null, ...o });
 
 test("without a credit line or an available figure nothing is shown", () => {
@@ -45,9 +46,22 @@ test("a reported 0 is a figure, not a missing one", () => {
     assert.equal(ctx.creditLine(card({ credit_limit_cents: 500000, available_credit_cents: 0 })), "Verfügbar 0 EUR von 500000 EUR");
 });
 
-test("Amazon Visa shows used credit from the actual availability, separate from the booked balance", () => {
+test("Amazon Visa shows used credit in the header, with only availability in the second line", () => {
     const visa = {connector: "AmazonVisa", credit_limit_cents: 500000, available_credit_cents: 470000};
-    assert.equal(ctx.creditLine(card(visa)), "Verbraucht 30000 EUR · Verfügbar 470000 EUR von 500000 EUR");
+    const a = card(visa);
+    assert.equal(ctx.visaUsedCredit(a), 30000);
+    assert.equal(a.balance_cents, -12000);
+    assert.equal(ctx.creditLine(a), "Verfügbar 470000 EUR von 500000 EUR");
     assert.equal(ctx.creditLine(card({...visa, available_credit_cents: null})), "Verfügbar 488000 EUR von 500000 EUR");
     assert.equal(ctx.creditLine(card({...visa, credit_limit_cents: null})), "Verfügbar 470000 EUR");
+});
+
+test("used credit requires both reported values and belongs only to Amazon Visa", () => {
+    const visa = {connector: "AmazonVisa", credit_limit_cents: 500000, available_credit_cents: 500000};
+    assert.equal(ctx.visaUsedCredit(card(visa)), 0);
+    assert.equal(ctx.visaUsedCredit(card({...visa, available_credit_cents: null})), null);
+    assert.equal(ctx.visaUsedCredit(card({...visa, credit_limit_cents: null})), null);
+    assert.equal(ctx.visaUsedCredit(card({...visa, connector: "AmericanExpress"})), null);
+    assert.equal(ctx.visaUsedCredit(card({...visa, available_credit_cents: -500})), 500500);
+    assert.equal(ctx.visaUsedCredit(card({...visa, credit_limit_cents: Number.MAX_SAFE_INTEGER, available_credit_cents: -1})), null);
 });

@@ -80,6 +80,11 @@ struct CardAvailability: Equatable {
         return overflow ? nil : value
     }
 
+    /// Only Amazon Visa shows the bank's used credit instead of the booked balance.
+    func headerUsed(for connector: ConnectorKind?) -> Int64? {
+        connector == .amazonVisa ? used : nil
+    }
+
     init?(available: Int64?, limit: Int64?, balance: Int64) {
         self.limit = limit
         if let available {
@@ -302,10 +307,7 @@ struct StreamHeaderCard: View {
             Group {
                 if let limit = credit.limit {
                     let total = Money.format(limit, currency: a.currency)
-                    if a.connector == .amazonVisa, let used = credit.used {
-                        let spent = Money.format(used, currency: a.currency)
-                        Text("Verbraucht \(spent) · Verfügbar \(available) von \(total)")
-                    } else if credit.isEstimated && markEstimate {
+                    if credit.isEstimated && markEstimate {
                         Text("Verfügbar \(available) von \(total) (berechnet)")
                     } else {
                         Text("Verfügbar \(available) von \(total)")
@@ -334,6 +336,19 @@ struct StreamHeaderCard: View {
     }
     #endif
 
+    private var visaUsedCredit: Int64? {
+        guard let a = account else { return nil }
+        return CardAvailability(available: a.availableCreditCents, limit: a.creditLimitCents,
+                                balance: a.balanceCents)?.headerUsed(for: a.connector)
+    }
+
+    /// Presentation only: the account and all totals still use the booked balance.
+    private var displayBalance: (label: String, cents: Int64)? {
+        guard let balance = model.headerBalance else { return nil }
+        guard let used = visaUsedCredit else { return balance }
+        return (String(localized: "Verbraucht"), used)
+    }
+
     private func balanceSummary(_ hb: (label: String, cents: Int64), stacked: Bool) -> some View {
         VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
             Text(Money.format(hb.cents, currency: model.balanceCurrency))
@@ -344,9 +359,11 @@ struct StreamHeaderCard: View {
                 .minimumScaleFactor(stacked ? 1 : 0.6)
                 .fixedSize(horizontal: false, vertical: stacked)
                 .help(availableHelp)
-            if !compactHeader {
+            if !compactHeader || visaUsedCredit != nil {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
                     .help(availableHelp)
+            }
+            if !compactHeader {
                 // „Alle Konten“: the sidebar's total beside „Verfügbar“ (#2560)
                 if let overall = model.headerOverallTotal {
                     OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: stacked)
@@ -395,7 +412,12 @@ struct StreamHeaderCard: View {
             }
         }
         .contextMenu {
-            Button("\(hb.label) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(Money.clipboard(hb.cents)) }
+            if model.isUnlocked && redaction.allowsWholeBookingCopy {
+                Button("\(hb.label) kopieren", systemImage: "doc.on.doc") {
+                    guard model.isUnlocked, redaction.allowsWholeBookingCopy else { return }
+                    copyToPasteboard(Money.clipboard(hb.cents))
+                }
+            }
         }
     }
 
@@ -411,7 +433,7 @@ struct StreamHeaderCard: View {
     @ViewBuilder
     private var figures: some View {
         @Bindable var model = model
-        let balance = model.headerBalance
+        let balance = displayBalance
         #if os(iOS)
         let stackBalance = sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
             && (model.shownSelection == .allAccounts || account != nil)
