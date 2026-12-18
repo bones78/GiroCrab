@@ -1443,10 +1443,9 @@ fn cards_fetch(
     out
 }
 
-/// User work that hand_over cannot safely transfer to another portal row.
+/// Links and import identities must not disappear along with an erroneous copy.
 const VISA_NO_LINKED_WORK: &str = "
-    AND t.salary_flag IS NULL AND t.import_fp = ''
-    AND t.text_ms = 0 AND t.date_ms = 0 AND t.amount_ms = 0 AND t.splits_ms = 0
+    AND t.import_fp = ''
     AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
     AND NOT EXISTS (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id)
     AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = t.id)
@@ -1459,12 +1458,53 @@ const VISA_NO_LINKED_WORK: &str = "
                          OR r.moved_from_refund_id = t.id OR r.moved_from_original_id = t.id))
     AND NOT EXISTS (SELECT 1 FROM security_transactions s WHERE s.cash_transaction_id = t.id)";
 
+/// t is the copy to retire, h the survivor. Stamps alone are not user work:
+/// equal values can share their stamps, and booking edits can be reconciled.
+/// Independent, conflicting values and linked work still protect a copy.
+const VISA_COMPATIBLE_COPY: &str = "
+    AND t.booking_date = h.booking_date AND t.value_date = h.value_date
+    AND t.amount_cents = h.amount_cents AND t.currency = h.currency
+    AND t.counterparty_iban = h.counterparty_iban
+    AND (t.salary_flag IS NULL OR h.salary_flag IS NULL OR t.salary_flag = h.salary_flag)
+    AND (t.note = h.note OR (trim(t.note) = '' AND t.note_ms <= h.note_ms)
+                         OR (trim(h.note) = '' AND h.note_ms <= t.note_ms))
+    AND (t.category_source != 'manual' OR h.category_source != 'manual'
+         OR t.category_id IS h.category_id)
+    AND (t.category_source != 'manual' OR h.category_source = 'manual'
+         OR h.category_ms <= t.category_ms)
+    AND (t.category_source != 'manual' OR t.category_ms > 0
+         OR (h.category_source = 'manual' AND t.category_id IS h.category_id))
+    AND (h.category_source != 'manual' OR t.category_source = 'manual'
+         OR t.category_ms <= h.category_ms)
+    AND (t.text_ms = 0 OR h.text_ms = 0
+         OR (t.counterparty = h.counterparty AND t.purpose = h.purpose))
+    AND (t.splits_ms <= h.splits_ms OR NOT EXISTS
+         (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = h.id))
+    AND (t.tags_ms <= h.tags_ms OR NOT EXISTS
+         (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = h.id))";
+
+/// Use the vault's existing stamped-field merge, not a second rule for user edits.
+fn fold_visa_copy(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
+    crate::sync_merge::fold_booking_edits(db, to, from)?;
+    db.execute(
+        "UPDATE transactions AS h SET
+            salary_flag = COALESCE(h.salary_flag, t.salary_flag),
+            date_ms = MAX(h.date_ms, t.date_ms),
+            amount_ms = MAX(h.amount_ms, t.amount_ms),
+            splits_ms = MAX(h.splits_ms, t.splits_ms),
+            tags_ms = MAX(h.tags_ms, t.tags_ms)
+          FROM transactions t WHERE t.id = ?1 AND h.id = ?2",
+        params![from, to],
+    )?;
+    Ok(())
+}
+
 /// Before storing a Visa fetch, correct the identity of a still-authorized
 /// transaction that an older importer classified as booked. The exact bank id,
 /// account, amount, date and currency must agree; the row and its user data stay.
 /// If a previous import already made a separate hold, withdraw only the
-/// untouched erroneous booked copy, reversibly: its bank id may be reported
-/// as a genuine booking later. No content-only matching or hard deletes.
+/// erroneous booked copy with compatible user edits, reversibly: its bank id
+/// may be reported as a genuine booking later. No content-only matching or hard deletes.
 pub(crate) fn prepare_amazon_visa_import(
     db: &rusqlite::Connection,
     connection_id: i64,
@@ -1481,10 +1521,8 @@ pub(crate) fn prepare_amazon_visa_import(
                 WHERE h.account_id = old.account_id AND h.external_id = ?1)",
     )?;
     let mut pair = db.prepare_cached(&format!(
-        "SELECT t.id, (trim(t.note) = '' AND t.checked = 0
-                        AND t.category_source != 'manual'
-                        AND t.note_ms = 0 AND t.checked_ms = 0
-                        {VISA_NO_LINKED_WORK}) FROM transactions t
+        "SELECT t.id, h.id, (1 = 1 {VISA_NO_LINKED_WORK}),
+                            (1 = 1 {VISA_COMPATIBLE_COPY}) FROM transactions t
           JOIN transactions h ON h.account_id = t.account_id
                 AND h.external_id = ?1 AND h.deleted_ms IS NULL
                 AND h.booking_date = ?3 AND h.amount_cents = ?4 AND h.currency = ?5
@@ -1497,6 +1535,8 @@ pub(crate) fn prepare_amazon_visa_import(
     let mut renamed = 0usize;
     let mut withdrawn = 0u32;
     let mut protected = 0u32;
+    let mut linked = 0u32;
+    let mut conflicting = 0u32;
     let now = crate::dates::now_ms();
     for t in &fetch.transactions {
         if let Some(old_id) = t.external_id.strip_prefix(HOLD_PREFIX)
@@ -1515,7 +1555,7 @@ pub(crate) fn prepare_amazon_visa_import(
                 connection_id,
                 t.account_ref,
             ])?;
-            let found: Option<(i64, bool)> = pair
+            let found: Option<(i64, i64, bool, bool)> = pair
                 .query_row(
                     params![
                         t.external_id,
@@ -1526,14 +1566,17 @@ pub(crate) fn prepare_amazon_visa_import(
                         connection_id,
                         t.account_ref,
                     ],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            if let Some((id, true)) = found {
+            if let Some((id, hold, true, true)) = found {
+                fold_visa_copy(db, id, hold)?;
                 crate::sync_merge::withdraw_booking(db, id, now)?;
                 withdrawn += 1;
-            } else if found.is_some() {
+            } else if let Some((_, _, unlinked, compatible)) = found {
                 protected += 1;
+                linked += u32::from(!unlinked);
+                conflicting += u32::from(!compatible);
             }
         }
     }
@@ -1542,19 +1585,16 @@ pub(crate) fn prepare_amazon_visa_import(
     // heuristic (posted.id > hold.id) cannot identify the pair. Settle the
     // exact pair before that import, but keep holds carrying user work.
     let mut posted_pair = db.prepare_cached(&format!(
-        "SELECT old.id, t.id FROM transactions t
-          JOIN transactions old ON old.account_id = t.account_id
-               AND old.external_id = ?1 AND old.advanzia_hold_ms < 0
-               AND old.deleted_ms = -old.advanzia_hold_ms
+        "SELECT h.id, t.id FROM transactions t
+          JOIN transactions h ON h.account_id = t.account_id
+               AND h.external_id = ?1 AND h.advanzia_hold_ms < 0
+               AND h.deleted_ms = -h.advanzia_hold_ms
           JOIN accounts a ON a.id = t.account_id
           WHERE t.external_id = ?2 AND t.deleted_ms IS NULL
-            AND t.currency = ?3 AND old.currency = ?3
-            AND (trim(old.note) = '' OR trim(t.note) = '' OR old.note = t.note)
-            AND (old.category_source != 'manual' OR t.category_source != 'manual'
-                 OR old.category_id IS t.category_id)
+            AND t.currency = ?3 AND h.currency = ?3
             AND a.connection_id = ?4 AND a.external_ref = ?5
             AND a.deleted_ms IS NULL AND a.archived_unix IS NULL
-            {VISA_NO_LINKED_WORK}"
+            {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_COPY}"
     ))?;
     let mut settled = 0u32;
     for t in &fetch.transactions {
@@ -1583,23 +1623,14 @@ pub(crate) fn prepare_amazon_visa_import(
             if let Some((old, hold)) = found
                 && crate::sync_merge::restore_withdrawn_booking(db, old, now)?
             {
-                // The retired copy had no manual category. Prefer a
-                // category the user assigned to its hold over a rule.
-                db.execute(
-                    "UPDATE transactions SET category_id = NULL, category_source = 'none',
-                             rule_id = NULL
-                      WHERE id = ?1 AND category_source != 'manual'
-                        AND EXISTS (SELECT 1 FROM transactions
-                            WHERE id = ?2 AND category_source = 'manual')",
-                    params![old, hold],
-                )?;
-                hand_over(db, hold, old)?;
+                fold_visa_copy(db, hold, old)?;
+                crate::sync_merge::soft_delete_booking(db, hold)?;
                 settled += 1;
             }
         }
     }
     crate::depot_debug::log(&format!(
-        "portal Visa authorization repair: renamed={renamed} withdrawn={withdrawn} protected={protected} settled={settled}"
+        "portal Visa authorization repair: renamed={renamed} withdrawn={withdrawn} protected={protected} settled={settled} linked={linked} conflicting={conflicting}"
     ));
     Ok(())
 }
@@ -3141,8 +3172,24 @@ mod tests {
                 [],
             )
             .unwrap();
+            // A checked booking and synced field stamps are not independent
+            // bookings. Preserve them on the surviving authorization.
+            db.execute(
+                "UPDATE transactions SET checked = 1, checked_ms = 100, note_ms = 100,
+                        text_ms = 100, date_ms = 100, amount_ms = 100,
+                        splits_ms = 100, tags_ms = 100, salary_flag = 0
+                   WHERE external_id = 'id:T1'",
+                [],
+            )
+            .unwrap();
             db.execute(
                 "UPDATE transactions SET note = 'Geschützte Notiz' WHERE external_id = 'id:T2'",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE transactions SET note = 'Andere Notiz'
+                   WHERE external_id = 'pending-hold-portal-id:T2'",
                 [],
             )
             .unwrap();
@@ -3180,6 +3227,17 @@ mod tests {
                 )
                 .unwrap();
             assert!(reversible);
+            let preserved: bool = db
+                .query_row(
+                    "SELECT checked = 1 AND checked_ms = 100 AND note_ms = 100
+                            AND text_ms = 100 AND date_ms = 100 AND amount_ms = 100
+                            AND splits_ms = 100 AND tags_ms = 100 AND salary_flag = 0
+                       FROM transactions WHERE external_id = 'pending-hold-portal-id:T1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(preserved);
             db.execute(
                 "UPDATE transactions SET note = 'Testnotiz' WHERE external_id = 'pending-hold-portal-id:T1'",
                 [],
@@ -3218,6 +3276,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(note, "Geschützte Notiz");
+        let note: String = db
+            .query_row(
+                "SELECT note FROM transactions WHERE external_id = 'pending-hold-portal-id:T2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "Andere Notiz");
     }
 
     #[test]

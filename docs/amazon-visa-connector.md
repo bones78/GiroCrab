@@ -84,13 +84,14 @@ fälschlich als gebucht übernommene, weiterhin autorisierte Transaktion wird
 bei identischer Bank-ID, Konto-, Datums-, Betrags- und Währungszuordnung als
 Vormerkung umklassifiziert; ihre Notiz und weitere Nutzerdaten bleiben erhalten.
 Hat eine frühere Testversion bereits eine separate Vormerkung angelegt, wird
-nur die zweifelsfrei identische, unbearbeitete gebuchte Kopie reversibel
-ausgeblendet. Kopien mit eigenen Nutzerdaten oder Verknüpfungen bleiben
-unangetastet. Wird dieselbe Bank-ID später tatsächlich gebucht, kann die
-ursprüngliche Buchung wieder sichtbar werden; die alte Vormerkung wird
-mit ihrer Notiz, Kategorie und ihrem Prüfstatus abgeglichen, soweit keine
-geschützten Nutzerdaten entgegenstehen. Betrags- oder Textgleichheit allein
-reicht nicht zur Bereinigung aus.
+nur die zweifelsfrei identische gebuchte Kopie mit vereinbaren Nutzerdaten
+reversibel ausgeblendet. Die vorhandene Zusammenführung der Bearbeitungsstempel
+übernimmt Prüfstatus und andere vereinbare Buchungsfelder; Zeitstempel allein
+blockieren die Korrektur nicht. Eigenständige widersprüchliche Bearbeitungen
+oder Verknüpfungen schützen die Kopie weiterhin. Wird dieselbe Bank-ID später
+tatsächlich gebucht, kann die ursprüngliche Buchung wieder sichtbar werden;
+dieselbe Zusammenführung übernimmt die Änderungen der Vormerkung. Betrags-
+oder Textgleichheit allein reicht nicht zur Bereinigung aus.
 
 ## Abrechnungsliste
 

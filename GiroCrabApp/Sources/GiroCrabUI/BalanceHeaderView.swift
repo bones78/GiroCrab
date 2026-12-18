@@ -315,10 +315,11 @@ struct StreamHeaderCard: View {
                 }
             }
             .sensitive(.amounts)
-            .appFont(.caption, monospacedDigit: true)
+            .appFont(a.connector == .amazonVisa ? .body : .caption, monospacedDigit: true)
             .foregroundStyle(BandText.secondary)
-            .lineLimit(stacked ? nil : 1)
-            .fixedSize(horizontal: false, vertical: stacked)
+            .lineLimit(stacked || a.connector == .amazonVisa ? nil : 1)
+            .multilineTextAlignment(stacked ? .leading : .trailing)
+            .fixedSize(horizontal: false, vertical: stacked || a.connector == .amazonVisa)
         }
     }
 
@@ -327,7 +328,7 @@ struct StreamHeaderCard: View {
     private func cardAvailability(at position: CardAvailabilityPlacement) -> some View {
         if showCardAvailability && cardPlacement == position {
             cardAvailabilityLine(stacked: false, markEstimate: true)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(account?.connector == .amazonVisa ? 1 : 0.75)
         }
     }
     #endif

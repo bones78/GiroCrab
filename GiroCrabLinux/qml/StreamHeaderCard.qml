@@ -184,7 +184,8 @@ Card {
                     visible: line !== ""
                     Layout.alignment: Qt.AlignRight
                     text: line
-                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: HeaderBand.secondary
+                    font.pixelSize: card.account && card.account.connector === "AmazonVisa" ? Theme.body : Theme.caption
+                    font.features: { "tnum": 1 }; color: HeaderBand.secondary
                     Sensitive { amounts: true }
                 }
                 // BalanceHeaderView.swift: „Abgerufen vor …“ of a single account, switchable (#815)
