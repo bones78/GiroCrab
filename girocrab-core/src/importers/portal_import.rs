@@ -1580,20 +1580,24 @@ pub(crate) fn prepare_amazon_visa_import(
             }
         }
     }
-    // A later booking under the same bank id revives the reversible tombstone
-    // in store_fetch. Its id predates the hold, so the usual settlement
-    // heuristic (posted.id > hold.id) cannot identify the pair. Settle the
-    // exact pair before that import, but keep holds carrying user work.
+    // A booked row may already exist from the old importer, or it may be a
+    // reversible tombstone from a prior repair. In either case its row id
+    // predates the hold, so the generic settlement heuristic misses it.
+    // Only settle when the current fetch reports the exact bank id as booked.
     let mut posted_pair = db.prepare_cached(&format!(
-        "SELECT h.id, t.id FROM transactions t
+        "SELECT h.id, t.id, h.deleted_ms IS NOT NULL FROM transactions t
           JOIN transactions h ON h.account_id = t.account_id
-               AND h.external_id = ?1 AND h.advanzia_hold_ms < 0
-               AND h.deleted_ms = -h.advanzia_hold_ms
+               AND h.external_id = ?1
+               AND (h.deleted_ms IS NULL OR (h.advanzia_hold_ms < 0
+                    AND h.deleted_ms = -h.advanzia_hold_ms))
           JOIN accounts a ON a.id = t.account_id
           WHERE t.external_id = ?2 AND t.deleted_ms IS NULL
             AND t.currency = ?3 AND h.currency = ?3
             AND a.connection_id = ?4 AND a.external_ref = ?5
             AND a.deleted_ms IS NULL AND a.archived_unix IS NULL
+            AND h.amount_cents = ?7
+            AND ((h.booking_date = ?6 AND h.value_date = ?8)
+                 OR (h.date_ms = 0 AND t.date_ms = 0))
             {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_COPY}"
     ))?;
     let mut settled = 0u32;
@@ -1608,7 +1612,7 @@ pub(crate) fn prepare_amazon_visa_import(
             }) {
                 continue;
             }
-            let found: Option<(i64, i64)> = posted_pair
+            let found: Option<(i64, i64, bool)> = posted_pair
                 .query_row(
                     params![
                         t.external_id,
@@ -1616,14 +1620,25 @@ pub(crate) fn prepare_amazon_visa_import(
                         t.currency,
                         connection_id,
                         t.account_ref,
+                        t.booking_date,
+                        t.amount_cents,
+                        t.value_date,
                     ],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((old, hold)) = found
-                && crate::sync_merge::restore_withdrawn_booking(db, old, now)?
+            if let Some((old, hold, withdrawn)) = found
+                && (!withdrawn || crate::sync_merge::restore_withdrawn_booking(db, old, now)?)
             {
                 fold_visa_copy(db, hold, old)?;
+                // A bank can book on a later day than it authorised the
+                // charge. Never overwrite a manually edited date.
+                db.execute(
+                    "UPDATE transactions SET booking_date = ?2, value_date = ?3
+                      WHERE id = ?1 AND date_ms = 0
+                        AND (booking_date != ?2 OR value_date != ?3)",
+                    params![old, t.booking_date, t.value_date],
+                )?;
                 crate::sync_merge::soft_delete_booking(db, hold)?;
                 settled += 1;
             }
@@ -2461,6 +2476,8 @@ impl Vault {
             ))
         })?;
         let mut out = Vec::new();
+        let mut posted_id = 0u32;
+        let mut posted_content = 0u32;
         for row in rows {
             let (ext, hold) = row?;
             let key = if ext.starts_with(HOLD_PREFIX) {
@@ -2469,8 +2486,29 @@ impl Vault {
                 format!("{HOLD_PREFIX}{ext}")
             };
             if !listed.contains(&key) {
+                if kind == ConnectorKind::AmazonVisa && crate::depot_debug::enabled() {
+                    if c.posted.iter().any(|p| {
+                        p.id.as_ref()
+                            .is_some_and(|id| key == format!("{HOLD_PREFIX}id:{id}"))
+                    }) {
+                        posted_id += 1;
+                    }
+                    if c.posted.iter().any(|p| {
+                        p.date == hold.booking_date
+                            && p.cents == hold.amount_cents
+                            && p.text == hold.counterparty
+                    }) {
+                        posted_content += 1;
+                    }
+                }
                 out.push(hold);
             }
+        }
+        if kind == ConnectorKind::AmazonVisa && !out.is_empty() {
+            crate::depot_debug::log(&format!(
+                "portal Visa unmatched holds: missing={} posted_id={posted_id} posted_content={posted_content}",
+                out.len()
+            ));
         }
         Ok(out)
     }
@@ -3150,12 +3188,14 @@ mod tests {
         let old = r#"{"elements":[
             {"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
             {"id":"T2","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
-            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}
+            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+            {"id":"T4","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}
         ]}"#;
         let pending = r#"{"elements":[
             {"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},
             {"id":"T2","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},
-            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED"}
+            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED"},
+            {"id":"T4","date":"2025-04-04","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED"}
         ]}"#;
         v.clone()
             .import_portal_capture(conn, vec![old.into(), position.into()], "[]".into())
@@ -3168,7 +3208,7 @@ mod tests {
                     amount_cents, currency, counterparty, booking_text)
                  SELECT account_id, 'pending-hold-portal-' || external_id, booking_date,
                     value_date, amount_cents, currency, counterparty, 'Kartenumsatz (vorgemerkt)'
-                   FROM transactions WHERE external_id IN ('id:T1', 'id:T2')",
+                   FROM transactions WHERE external_id IN ('id:T1', 'id:T2', 'id:T4')",
                 [],
             )
             .unwrap();
@@ -3211,6 +3251,7 @@ mod tests {
                 [
                     "id:T2",
                     "id:T3",
+                    "id:T4",
                     "pending-hold-portal-id:T1",
                     "pending-hold-portal-id:T2"
                 ]
@@ -3257,9 +3298,25 @@ mod tests {
         }
         assert_eq!(
             live_ids(),
-            ["id:T1", "id:T2", "id:T3", "pending-hold-portal-id:T2"]
+            ["id:T1", "id:T2", "id:T3", "id:T4", "pending-hold-portal-id:T2"]
+        );
+        // T4 was already booked before the repair could withdraw its old
+        // copy. It must not be reported as a missing authorization either.
+        assert!(
+            v.clone()
+                .portal_open_holds(conn, vec![posted, position.into()])
+                .unwrap()
+                .is_empty()
         );
         let db = v.db().unwrap();
+        let booking_date: String = db
+            .query_row(
+                "SELECT booking_date FROM transactions WHERE external_id = 'id:T4'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(booking_date, "2025-04-04");
         let note: String = db
             .query_row(
                 "SELECT note FROM transactions WHERE external_id = 'id:T1'",

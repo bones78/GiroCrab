@@ -184,8 +184,13 @@ Card {
                     visible: line !== ""
                     Layout.alignment: Qt.AlignRight
                     text: line
-                    font.pixelSize: card.account && card.account.connector === "AmazonVisa" ? Theme.body : Theme.caption
-                    font.features: { "tnum": 1 }; color: HeaderBand.secondary
+                    readonly property bool visa: !!card.account && card.account.connector === "AmazonVisa"
+                    Layout.maximumWidth: visa ? Math.max(100, card.width * 0.55) : implicitWidth
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: visa ? Text.WordWrap : Text.NoWrap
+                    font.pixelSize: visa ? Theme.title2 : Theme.caption
+                    font.weight: visa ? Font.DemiBold : Font.Normal
+                    font.features: { "tnum": 1 }; color: visa ? HeaderBand.text : HeaderBand.secondary
                     Sensitive { amounts: true }
                 }
                 // BalanceHeaderView.swift: „Abgerufen vor …“ of a single account, switchable (#815)

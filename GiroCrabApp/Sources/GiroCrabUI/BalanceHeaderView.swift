@@ -315,8 +315,9 @@ struct StreamHeaderCard: View {
                 }
             }
             .sensitive(.amounts)
-            .appFont(a.connector == .amazonVisa ? .body : .caption, monospacedDigit: true)
-            .foregroundStyle(BandText.secondary)
+            .appFont(a.connector == .amazonVisa ? .title2 : .caption,
+                     weight: a.connector == .amazonVisa ? .semibold : nil, monospacedDigit: true)
+            .foregroundStyle(a.connector == .amazonVisa ? AnyShapeStyle(Theme.text) : AnyShapeStyle(BandText.secondary))
             .lineLimit(stacked || a.connector == .amazonVisa ? nil : 1)
             .multilineTextAlignment(stacked ? .leading : .trailing)
             .fixedSize(horizontal: false, vertical: stacked || a.connector == .amazonVisa)

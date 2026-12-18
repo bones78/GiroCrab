@@ -59,9 +59,10 @@ struct BookingStreamView: View {
                     // rows; dividers provide the structure, everything above is one block.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         #if !os(iOS)
-                        // Without day headers the first lazy row can stay blank on direct
-                        // launch (#3271, #3287). Keep dated day lists flush (#3256).
-                        Color.clear.frame(height: isNewBookings || density == .compact ? 1 : 0).id(Self.topID)
+                        // A zero-height first lazy element can leave the stream blank
+                        // (#3271, #3287), also after a portal refresh in a dated list.
+                        // Keep a one-point scroll anchor in every macOS density.
+                        Color.clear.frame(height: 1).id(Self.topID)
                         #endif
                         VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                         #if os(iOS)

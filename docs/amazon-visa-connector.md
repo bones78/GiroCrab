@@ -89,8 +89,11 @@ reversibel ausgeblendet. Die vorhandene Zusammenführung der Bearbeitungsstempel
 übernimmt Prüfstatus und andere vereinbare Buchungsfelder; Zeitstempel allein
 blockieren die Korrektur nicht. Eigenständige widersprüchliche Bearbeitungen
 oder Verknüpfungen schützen die Kopie weiterhin. Wird dieselbe Bank-ID später
-tatsächlich gebucht, kann die ursprüngliche Buchung wieder sichtbar werden;
-dieselbe Zusammenführung übernimmt die Änderungen der Vormerkung. Betrags-
+tatsächlich gebucht, kann die ursprüngliche Buchung wieder sichtbar werden.
+Auch wenn die ursprüngliche gebuchte Kopie noch aktiv ist, wird beim aktuellen
+Abruf dieselbe Bank-ID mit identischem Betrag der Vormerkung zugeordnet;
+ein abweichendes Bank-Buchungsdatum wird ohne manuelle Datumsänderung übernommen.
+Dieselbe Zusammenführung übernimmt die Änderungen der Vormerkung. Betrags-
 oder Textgleichheit allein reicht nicht zur Bereinigung aus.
 
 ## Abrechnungsliste
