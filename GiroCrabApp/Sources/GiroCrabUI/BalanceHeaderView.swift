@@ -255,6 +255,7 @@ struct StreamHeaderCard: View {
                 details
                 diagram
                 loanProgress
+                savingsInterest
             }
         case .filters:
             filterRow.flatSection(vertical: 8)

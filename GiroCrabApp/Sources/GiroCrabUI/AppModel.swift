@@ -32,6 +32,14 @@ public final class AppModel {
             heldBookings = [:]; goneBookingIDs = []
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
+            // savings accounts and drafts belong to the previous vault
+            if vault !== oldValue {
+                savingsStore.loadTask?.cancel()
+                savingsStore.loadTask = nil
+                savingsStore.accounts = []
+                savingsStore.loaded = false
+                savingsStore.editor = nil
+            }
             showRuleEditor = false
             ruleDraft = nil
             advanziaWorkflow?.cancel()
@@ -49,6 +57,8 @@ public final class AppModel {
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
+    /// Automatic interest for offline savings accounts (#1785), see SavingsInterestUI.swift.
+    @ObservationIgnored let savingsStore = SavingsStore()
     /// Sachwerte (GitHub #87), see TangibleAssetsUI.swift.
     @ObservationIgnored let assetStore = AssetStore()
     /// Crypto holdings (#1836), see CryptoHoldingsUI.swift.
@@ -1707,6 +1717,7 @@ public final class AppModel {
         selectedBookingID = nil
         selectAllAccountsForReloadAll()
         reloadAll()
+        bookDueSavingsInterest()
         // Sachwerte: the demo's gold items load real prices from the API
         refreshAssetPrices()
         #if os(macOS)
@@ -2184,6 +2195,7 @@ public final class AppModel {
             guard let self else { return }
             if self.vault === v {
                 self.reloadAllInBackground()
+                self.bookDueSavingsInterest()
                 // a merged deletion listed the login's portal session (#3001)
                 Task { await self.removeDeletedPortalStores() }
             } else if self.ownVault === v {
@@ -2243,6 +2255,7 @@ public final class AppModel {
             self.reloadAllInBackground()
             // a merged deletion listed the login's portal session (#3001)
             Task { await self.removeDeletedPortalStores() }
+            self.bookDueSavingsInterest()
         }
         return ran
     }
@@ -2297,6 +2310,7 @@ public final class AppModel {
         vaultState = .open
         selectedBookingID = bookings.first?.id
         startAutoSync()
+        bookDueSavingsInterest()
         reconcileEnableBankingKey()
         writeSuggestionEvalIfAsked()
         // portal sessions of logins deleted while locked or not yet removed (#3001)
