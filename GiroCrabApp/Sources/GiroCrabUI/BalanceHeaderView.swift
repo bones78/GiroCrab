@@ -354,7 +354,7 @@ struct StreamHeaderCard: View {
         VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
             let amount = Money.format(hb.cents, currency: model.balanceCurrency)
             Text(amount)
-                .accessibilityLabel(Text(verbatim: visaUsedCredit != nil ? "\(hb.label): \(amount)" : amount))
+                .accessibilityLabel(Text(verbatim: visaUsedCredit != nil && compactHeader ? "\(hb.label): \(amount)" : amount))
                 .sensitive(.amounts)
                 .appFont(compactHeader ? .subheadline : .largeTitle, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(account?.kind == .loan ? Theme.loan : Theme.text)
@@ -362,12 +362,13 @@ struct StreamHeaderCard: View {
                 .minimumScaleFactor(stacked ? 1 : 0.6)
                 .fixedSize(horizontal: false, vertical: stacked)
                 .help(availableHelp)
-            if visaUsedCredit != nil {
-                // Keep both bank figures together, with no separate balance label.
-                cardAvailabilityLine(stacked: stacked, markEstimate: false)
-            } else if !compactHeader {
+            if !compactHeader {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
                     .help(availableHelp)
+            }
+            if visaUsedCredit != nil {
+                // Keep the used credit and availability together below the regular balance label.
+                cardAvailabilityLine(stacked: stacked, markEstimate: false)
             }
             if !compactHeader {
                 // „Alle Konten“: the sidebar's total beside „Verfügbar“ (#2560)

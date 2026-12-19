@@ -49,7 +49,7 @@ test("a reported 0 is a figure, not a missing one", () => {
     assert.equal(ctx.creditLine(card({ credit_limit_cents: 500000, available_credit_cents: 0 })), "Verfügbar 0 EUR von 500000 EUR");
 });
 
-test("Amazon Visa shows used credit in the header, with only availability in the second line", () => {
+test("Amazon Visa shows used credit and a separate availability line", () => {
     const visa = {connector: "AmazonVisa", credit_limit_cents: 500000, available_credit_cents: 470000};
     const a = card(visa);
     assert.equal(ctx.visaUsedCredit(a, true), 30000);
@@ -92,11 +92,11 @@ function headerLayout(a, compact, selectedItem = null, enabled = true) {
     };
 }
 
-test("Visa header has only the used amount and availability, even in compact mode", () => {
+test("Visa header shows its regular balance label, with availability also in compact mode", () => {
     const a = card({connector: "AmazonVisa", credit_limit_cents: 500000, available_credit_cents: 470000});
     for (const compact of [false, true]) {
         assert.deepEqual(headerLayout(a, compact), {
-            label: false, available: "Verfügbar 470000 EUR von 500000 EUR"
+            label: !compact, available: "Verfügbar 470000 EUR von 500000 EUR"
         });
     }
 });

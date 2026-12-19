@@ -175,12 +175,12 @@ Card {
                 Text {
                     Layout.alignment: Qt.AlignRight
                     text: card.balance ? Fmt.money(card.balance.cents) : ""
-                    Accessible.name: AppModel.masking(card.usesVisaHeader ? card.balance.label + ": " + text : text, AppModel.redactAmounts)
+                    Accessible.name: AppModel.masking(card.usesVisaHeader && card.compact ? card.balance.label + ": " + text : text, AppModel.redactAmounts)
                     font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                     color: card.account && card.account.kind === "Loan" ? HeaderBand.loan : HeaderBand.text
                     Sensitive { amounts: true }
                 }
-                Text { visible: !card.compact && !card.usesVisaHeader; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+                Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
                 // BalanceHeaderView.swift: the credit line the issuer reports (#1143, #2626)
                 Text {
                     readonly property string line: (card.compact && !card.usesVisaHeader) || card.selectedItem ? "" : card.creditLine(card.account)
