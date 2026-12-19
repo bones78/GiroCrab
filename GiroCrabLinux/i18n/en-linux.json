@@ -1,4 +1,5 @@
 {
+  "Amazon Visa: Verbraucht statt Kontostand anzeigen": "Amazon Visa: Show used credit instead of account balance",
   "Archiviert": "Archived",
   "Archivierte Konten einbeziehen": "Include archived accounts",
   "Notizen einschließen": "Include notes",
@@ -30,6 +31,7 @@
   "Gleicher Betrag": "Same amount",
   "Diese Buchung ist bereits vollständig erstattet.": "This transaction is already fully refunded.",
   "Mit dieser Buchung verknüpfen": "Link to this transaction",
+  "Zeigt in der Seitenleiste und im Kopf des Amazon-Visa-Kontos den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, Summen und Auswertungen bleiben unverändert.": "Shows the used amount including authorizations in the sidebar and the Amazon Visa account header. Booked balances, totals and statistics remain unchanged.",
   "Zugeordnet: %1": "Assigned: %1",
   "Erstattung zuordnen": "Assign refund",
   "Verknüpfte ursprüngliche Buchungen (%1)": "Linked original transactions (%1)",

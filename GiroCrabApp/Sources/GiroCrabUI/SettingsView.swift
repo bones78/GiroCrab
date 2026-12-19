@@ -134,6 +134,7 @@ struct AppearanceSettings: View {
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
@@ -194,6 +195,9 @@ struct AppearanceSettings: View {
                     Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
                 }
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
+                SettingsInfoRow("Amazon Visa: Verbraucht statt Kontostand anzeigen", help: Text("Zeigt in der Seitenleiste und im Kopf des Amazon-Visa-Kontos den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, Summen und Auswertungen bleiben unverändert.")) {
+                    Toggle("Amazon Visa: Verbraucht statt Kontostand anzeigen", isOn: $showVisaUsedCredit)
+                }
             } header: { Text("Übersicht").appSectionHeader() }
             BalanceChartSettingsSection()
             LogoSettingsSection()

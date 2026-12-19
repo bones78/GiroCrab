@@ -5989,6 +5989,17 @@
         }
       }
     },
+    "Amazon Visa: Verbraucht statt Kontostand anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amazon Visa: Show used credit instead of account balance"
+          }
+        }
+      }
+    },
     "Amazon hat eine unerwartete Antwort geliefert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42696,6 +42707,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the name entered in the account settings."
+          }
+        }
+      }
+    },
+    "Zeigt in der Seitenleiste und im Kopf des Amazon-Visa-Kontos den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, Summen und Auswertungen bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the used amount including authorizations in the sidebar and the Amazon Visa account header. Booked balances, totals and statistics remain unchanged."
           }
         }
       }

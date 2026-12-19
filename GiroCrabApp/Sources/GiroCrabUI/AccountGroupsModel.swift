@@ -26,6 +26,17 @@ extension Account {
         (kind == .order && !inTotal) ? abs(balanceCents) : balanceCents
     }
 
+    /// The optional Amazon Visa display amount is shared by the sidebar and the account header.
+    func usedCreditForDisplay(enabled: Bool) -> Int64? {
+        CardAvailability.usedForDisplay(enabled: enabled, connector: connector,
+                                        available: availableCreditCents, limit: creditLimitCents)
+    }
+
+    /// The display preference never changes the signed balance or group totals.
+    func sidebarBalanceCents(showUsedCredit: Bool) -> Int64 {
+        usedCreditForDisplay(enabled: showUsedCredit) ?? displayBalanceCents
+    }
+
     /// IBAN and account number without spaces, for sidebar / list search.
     var compactAccountIds: [String] {
         [iban, accountNumber]

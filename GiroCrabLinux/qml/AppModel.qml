@@ -4224,6 +4224,7 @@ QtObject {
         property string chartColorPalette: "girocrab"
         property bool showBudgets: true
         property bool compactHeader: false
+        property bool amazonVisaUsedCredit: false
     }
     readonly property bool hasUserGroups: userGroups.some(g => !g.is_ungrouped)
     readonly property bool hasArchivedAccounts: allAccounts.some(a => a.archived_unix !== null)

@@ -20,17 +20,22 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(CardAvailability(available: nil, limit: 100, balance: -200)?.available, 0)
         XCTAssertNil(CardAvailability(available: nil, limit: nil, balance: 0))
     }
-    func testHeaderUsesReportedCreditOnlyForAmazonVisa() {
-        let credit = CardAvailability(available: 480_000, limit: 500_000, balance: -15_000)
-        XCTAssertEqual(credit?.headerUsed(for: .amazonVisa), 20_000)
-        XCTAssertNil(credit?.headerUsed(for: .americanExpress))
-        XCTAssertNil(credit?.headerUsed(for: nil))
-        let unused = CardAvailability(available: 500_000, limit: 500_000, balance: -100)
-        XCTAssertEqual(unused?.headerUsed(for: .amazonVisa), 0)
-        let estimated = CardAvailability(available: nil, limit: 500_000, balance: -15_000)
-        XCTAssertNil(estimated?.headerUsed(for: .amazonVisa))
-        let missingLimit = CardAvailability(available: 480_000, limit: nil, balance: -15_000)
-        XCTAssertNil(missingLimit?.headerUsed(for: .amazonVisa))
+    func testUsedCreditDisplayIsOptInAndOnlyForAmazonVisa() {
+        XCTAssertFalse(ViewLayout.amazonVisaUsedCreditDefault)
+        XCTAssertNil(CardAvailability.usedForDisplay(enabled: false, connector: .amazonVisa,
+                                                      available: 480_000, limit: 500_000))
+        XCTAssertEqual(CardAvailability.usedForDisplay(enabled: true, connector: .amazonVisa,
+                                                        available: 480_000, limit: 500_000), 20_000)
+        XCTAssertNil(CardAvailability.usedForDisplay(enabled: true, connector: .americanExpress,
+                                                      available: 480_000, limit: 500_000))
+        XCTAssertNil(CardAvailability.usedForDisplay(enabled: true, connector: nil,
+                                                      available: 480_000, limit: 500_000))
+        XCTAssertEqual(CardAvailability.usedForDisplay(enabled: true, connector: .amazonVisa,
+                                                        available: 500_000, limit: 500_000), 0)
+        XCTAssertNil(CardAvailability.usedForDisplay(enabled: true, connector: .amazonVisa,
+                                                      available: nil, limit: 500_000))
+        XCTAssertNil(CardAvailability.usedForDisplay(enabled: true, connector: .amazonVisa,
+                                                      available: 480_000, limit: nil))
     }
 
     func testUsedCreditRequiresAnIssuerAmountAndLimit() {

@@ -26,14 +26,8 @@ Card {
         return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
                               : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
     }
-    // Presentation only; totals, sidebar balances and charts retain the booked amount.
-    function visaUsedCredit(a) {
-        if (!a || a.connector !== "AmazonVisa" || !Number.isSafeInteger(a.credit_limit_cents)
-                || !Number.isSafeInteger(a.available_credit_cents)) return null
-        const used = a.credit_limit_cents - a.available_credit_cents
-        return Number.isSafeInteger(used) ? used : null
-    }
-    readonly property var visaUsed: visaUsedCredit(account)
+    // Presentation only; totals and charts retain the booked amount.
+    readonly property var visaUsed: Fmt.visaUsedCredit(account, AppModel.uiDefaults.amazonVisaUsedCredit)
     readonly property bool usesVisaHeader: !selectedItem && !!AppModel.headerBalance && visaUsed !== null
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }

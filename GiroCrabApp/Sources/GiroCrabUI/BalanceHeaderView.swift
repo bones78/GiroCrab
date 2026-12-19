@@ -80,9 +80,10 @@ struct CardAvailability: Equatable {
         return overflow ? nil : value
     }
 
-    /// Only Amazon Visa shows the bank's used credit instead of the booked balance.
-    func headerUsed(for connector: ConnectorKind?) -> Int64? {
-        connector == .amazonVisa ? used : nil
+    /// Optional display value, never the booked balance. Both issuer values must be known.
+    static func usedForDisplay(enabled: Bool, connector: ConnectorKind?, available: Int64?, limit: Int64?) -> Int64? {
+        guard enabled, connector == .amazonVisa, let available else { return nil }
+        return CardAvailability(available: available, limit: limit, balance: 0)?.used
     }
 
     init?(available: Int64?, limit: Int64?, balance: Int64) {
@@ -122,6 +123,7 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.statisticsKey) private var showStatistics: Bool = true
     @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader: Bool = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch: Bool = false
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     #if os(macOS)
     @AppStorage(ViewLayout.headerBankNameKey) private var showBankName = true
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
@@ -338,9 +340,7 @@ struct StreamHeaderCard: View {
     #endif
 
     private var visaUsedCredit: Int64? {
-        guard let a = account else { return nil }
-        return CardAvailability(available: a.availableCreditCents, limit: a.creditLimitCents,
-                                balance: a.balanceCents)?.headerUsed(for: a.connector)
+        account?.usedCreditForDisplay(enabled: showVisaUsedCredit)
     }
 
     /// Presentation only: the account and all totals still use the booked balance.
