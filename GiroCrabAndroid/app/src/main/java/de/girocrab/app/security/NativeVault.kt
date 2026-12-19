@@ -1,6 +1,7 @@
 package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.TanMethod
@@ -26,6 +27,7 @@ import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
@@ -133,7 +135,8 @@ interface OwnVault : AutoCloseable {
     /**
      * Legt einen Bankzugang an (`add_bank_connection`) und gibt seine Id zurück. [connector] ist
      * der Name des App-Connectors (`FinTS`, `Comdirect`, `EnableBanking`, `PayPal`,
-     * `TradeRepublic`). Die PIN wird **nicht** gespeichert — sie geht je Abruf in die Session.
+     * `TradeRepublic`). Die PIN geht zunächst **nicht** in den Kern; sie kann danach über
+     * [setConnectionPin] hinterlegt werden (Stufe 3). Ohne hinterlegte PIN fragt der Abruf sie jedes Mal.
      */
     fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
         throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
@@ -160,6 +163,21 @@ interface OwnVault : AutoCloseable {
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
         throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Ändert Anzeigename und Anmeldename eines Zugangs (`update_bank_connection`). Der Kern
+     * normalisiert den Namen je Connector, räumt eine gespeicherte Session weg, wenn sich der
+     * Anmeldename ändert, und nimmt die Konten des Zugangs mit um.
+     */
+    fun updateBankConnection(connectionId: Long, displayName: String, loginName: String): Unit =
+        throw UnsupportedOperationException("updateBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Hinterlegt (`Some`) oder entfernt (`null`) die PIN eines Zugangs im verschlüsselten Tresor
+     * (`set_connection_pin`). Sie wird nie in den App-Speicherabzug übernommen und nicht protokolliert.
+     */
+    fun setConnectionPin(connectionId: Long, pin: String?): Unit =
+        throw UnsupportedOperationException("setConnectionPin läuft hier nicht über den Kern")
 
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
@@ -342,6 +360,14 @@ interface OwnVault : AutoCloseable {
      */
     fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
         throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
+
+    /**
+     * Einnahmen/Ausgaben der laufenden Ansicht aus dem Kern (`selection_flow`), wie sie der
+     * Referenzclient für die Liste nutzt. `null` = kein Handle oder der Aufruf lief nicht über
+     * den Kern (Demo) — die Oberfläche darf dann weiter lokal zusammenzählen. Die Kernmethode
+     * kennt nur Konten und Zeitraum, nicht die lokale Suche; das entspricht iOS.
+     */
+    fun selectionFlow(accountIds: List<Long>, dateFrom: String?, dateTo: String?): FlowTotals? = null
 
     /**
      * Income vs. expenses for the last `count` periods over the core (`cashflow_by_period`),
@@ -688,6 +714,22 @@ class NativeVaultOpener {
 
         // Die Auswertung folgt der gewählten Auswahl, nicht dem Gesamtsaldo — der Interface-Default
         // für `respectInTotal` ist `false`; hier wird er als 4. Binding-Parameter durchgerechnet.
+        override fun selectionFlow(
+            accountIds: List<Long>,
+            dateFrom: String?,
+            dateTo: String?,
+        ): FlowTotals? {
+            val flow = callWith("selectionFlow", accountIds, dateFrom, dateTo) as? CoreSelectionFlow
+                ?: throw IllegalStateException("selectionFlow did not return a flow")
+            // Der Kern liefert Konsum und Investition als positive Ausgabenbeträge,
+            // Einnahmen ebenfalls positiv (wie cashflow_by_period). Die Anzeige bildet
+            // den Saldo selbst als Einnahmen minus Ausgaben.
+            return FlowTotals(
+                incomeCents = flow.incomeCents,
+                expenseCents = flow.consumptionCents + flow.investedCents,
+            )
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
@@ -756,6 +798,14 @@ class NativeVaultOpener {
 
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
+        }
+
+        override fun updateBankConnection(connectionId: Long, displayName: String, loginName: String) {
+            callWith("updateBankConnection", connectionId, displayName, loginName)
+        }
+
+        override fun setConnectionPin(connectionId: Long, pin: String?) {
+            callWith("setConnectionPin", connectionId, pin)
         }
 
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {

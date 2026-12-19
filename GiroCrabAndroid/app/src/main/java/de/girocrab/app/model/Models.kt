@@ -17,7 +17,8 @@ data class AccountGroup(
 
 /**
  * Ein Bankzugang des Tresors (Stufe 3, `list_bank_connections`). Die PIN steht bewusst nicht hier:
- * der Kern speichert sie nicht, sie geht bei jedem Abruf in die Sitzung.
+ * der Kern hält sie in einer eigenen verschlüsselten Einstellung (`set_connection_pin`), der
+ * Speicherabzug und die UI bekommen sie nie zu sehen.
  */
 data class BankConnection(
     val id: Long,
@@ -204,6 +205,17 @@ data class Category(
  */
 data class PeriodCashflow(
     val key: String,
+    val incomeCents: Long,
+    val expenseCents: Long,
+)
+
+/**
+ * Einnahmen und Ausgaben der laufenden Ansicht, vom Kern klassifiziert (`selection_flow`).
+ * Beide Beträge sind positiv; Umbuchungen zwischen eigenen Konten und Erstattungen nach
+ * Kategorierolle zählt der Kern, nicht die App. [expenseCents] fasst Konsum und Investition
+ * zusammen (die drei Rohwerte des Kerns sind consumption/invested/income).
+ */
+data class FlowTotals(
     val incomeCents: Long,
     val expenseCents: Long,
 )
