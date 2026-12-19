@@ -194,6 +194,8 @@ QtObject {
     /// The selection `history` was loaded for (publishHistory): until its load has published, a
     /// newly selected account still sees the points of the selection before it.
     property string historySelection: ""
+    // Issuer metadata of the request that produced the published history.
+    property var historyCreditSnapshot: null
     /// AppModel.swift › categoryHistory: monthly sums of the selected category incl.
     /// subcategories (chart above its bookings, #502).
     property var categoryHistory: []
@@ -683,7 +685,7 @@ QtObject {
         demoActive = false
         netRefundsInStats = false
         groups = []; userGroups = []; accountsByID = ({}); accountMarkers = ({}); bookings = []; categories = []; categoryTree = []; uncategorizedFilteredCount = null
-        connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []
+        connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []; historyCreditSnapshot = null
         rules = []; settings = []; dashboard = null; budgets = []; recurring = []; recurringMonth = null; recurringHidden = []
         selectedBookingID = null; stickyBookingID = null; freshBookings = ({}); goneBookingIDs = ({}); salaryCycle = null
         splitBookingID = null; customRecurringBookingID = null
@@ -1137,6 +1139,7 @@ QtObject {
         history = trimHistory(points, range)
         historyCurrency = request.currency
         historySelection = request.selection
+        historyCreditSnapshot = Fmt.sameUsedCreditHistorySnapshot(request.credit, historyRequest().credit) ? request.credit : null
     }
     /// AppModel+Loading.swift › categoryHistoryRequest: null unless a category is selected.
     function categoryHistoryCall() {
@@ -1209,7 +1212,9 @@ QtObject {
         const days = Math.max(2, Math.round((today - start) / 86400000) + 1)
         // sumCurrency(forAccounts:): the core returns one account's series in its own currency, a sum in EUR
         const one = ids.length === 1 ? accountsByID[ids[0]] : null
-        return { ids: ids, days: days, aggregate: aggregate, currency: one ? (one.currency || "EUR") : "EUR", selection: sel }
+        const currency = one ? (one.currency || "EUR") : "EUR"
+        return { ids: ids, days: days, aggregate: aggregate, currency: currency, selection: sel,
+                 credit: Fmt.usedCreditHistorySnapshot(ids, currency, Fmt.iso(today), allAccounts) }
     }
     /// Accounts counted in a bank or kind group's header total and expense pie: active accounts
     /// included in totals, plus active Order accounts (whose `in_total` defaults to false).
@@ -1428,6 +1433,7 @@ QtObject {
         ListBalances.clear()
         history = []
         historySelection = ""
+        historyCreditSnapshot = null
         categoryHistory = []
     }
     function endSelectionLoad() {
@@ -2047,9 +2053,7 @@ QtObject {
     }
     readonly property var displayHistory: {
         if (!uiDefaults.amazonVisaUsedCredit || historySelection !== sidebarSelection) return history
-        const ids = historyRequest().ids
-        const accounts = allAccounts.filter(a => ids.indexOf(a.id) >= 0)
-        return Fmt.displayUsedCreditHistory(history, Fmt.iso(new Date()), historyCurrency, accounts, true)
+        return Fmt.displayUsedCreditHistory(history, historyCreditSnapshot, historyRequest().credit, true)
     }
     readonly property var headerBalanceUnsplit: {
         const sel = sidebarSelection

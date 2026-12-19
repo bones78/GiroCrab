@@ -1290,21 +1290,30 @@ extension AppModel {
         settlePendingSelectionLoad()
         guard let vault else { return }
         let (ids, days, aggregate) = historyRequest
+        let credit = historyCreditContext(for: ids)
         let (from, to) = periodRange
         runCore {
             let pts = aggregate
                 ? try vault.balanceHistoryAggregate(accountIds: ids, days: days)
                 : try vault.balanceHistory(accountIds: ids, days: days)
-            publishHistory(pts, accounts: ids, from: from, to: to)
+            publishHistory(pts, accounts: ids, from: from, to: to, credit: credit)
         }
     }
 
     /// The chart's points and their currency change together: the currency is that of the series
     /// the core returned for `ids` (one account its own, several the EUR sum), never that of a
     /// selection whose points are still loading (#2781).
-    func publishHistory(_ points: [DailyBalance], accounts ids: [Int64], from: String?, to: String?) {
+    func publishHistory(_ points: [DailyBalance], accounts ids: [Int64], from: String?, to: String?,
+                        credit: UsedCreditDisplay.HistorySnapshot? = nil) {
         history = Self.trimmedHistory(points, from: from, to: to)
-        historyCurrency = sumCurrency(forAccounts: ids)
+        historyCurrency = credit?.currency ?? sumCurrency(forAccounts: ids)
+        // If the account metadata changed while the Core query ran, do not apply its old data.
+        historyCreditSnapshot = credit == historyCreditContext(for: historyRequest.ids) ? credit : nil
+    }
+
+    func historyCreditContext(for ids: [Int64]) -> UsedCreditDisplay.HistorySnapshot {
+        UsedCreditDisplay.HistorySnapshot(ids: ids, currency: sumCurrency(forAccounts: ids),
+                                          date: DateText.iso(Date()), accounts: allAccounts)
     }
 
     /// Accounts, day count and aggregate flag of the balance chart for the current selection and period.
@@ -1925,12 +1934,8 @@ extension AppModel {
     /// Only today's point can reflect today's authorizations; never rewrite past history.
     func displayHistory(showUsedCredit: Bool) -> [DailyBalance] {
         guard showUsedCredit, !selectionFiguresMissing, shownSelection == sidebarSelection,
-              let last = history.last, last.date == DateText.iso(Date()) else { return history }
-        let ids = Set(historyAccountIDs(shownSelection))
-        let accounts = allAccounts.filter { ids.contains($0.id) }
-        let cents = UsedCreditDisplay.adjust(last.balanceCents, currency: historyCurrency, accounts: accounts, enabled: showUsedCredit)
-        guard cents != last.balanceCents else { return history }
-        return Array(history.dropLast()) + [DailyBalance(date: last.date, balanceCents: cents)]
+              let snapshot = historyCreditSnapshot else { return history }
+        return snapshot.display(history, current: historyCreditContext(for: historyAccountIDs(shownSelection)), enabled: showUsedCredit)
     }
 
     private var headerBalanceUnsplit: (label: String, cents: Int64)? {

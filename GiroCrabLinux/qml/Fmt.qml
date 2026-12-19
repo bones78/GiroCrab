@@ -61,10 +61,37 @@ QtObject {
         }
         return result
     }
-    function displayUsedCreditHistory(points, today, currency, accounts, enabled) {
-        if (!enabled || !points.length || points[points.length - 1].date !== today) return points
+    // UsedCreditDisplay.HistorySnapshot (Swift): only same-day bank balances have
+    // a known contribution to today's Core history point.
+    function usedCreditHistorySnapshot(ids, currency, date, accounts) {
+        const entries = []
+        for (const a of accounts) {
+            if (!ids.includes(a.id) || a.currency !== currency || a.kind !== "CreditCard"
+                    || (a.archived_unix !== null && a.archived_unix !== undefined)
+                    || a.balance_derived !== false || a.balance_date !== date) continue
+            const used = visaUsedCredit(a, true)
+            if (used === null || !Number.isSafeInteger(a.balance_cents)) continue
+            entries.push([a.id, a.balance_cents, used])
+        }
+        entries.sort((a, b) => a[0] - b[0])
+        return { ids: ids.slice().sort((a, b) => a - b), currency: currency, date: date, entries: entries }
+    }
+    function sameUsedCreditHistorySnapshot(snapshot, current) {
+        return snapshot !== null && current !== null && JSON.stringify(snapshot) === JSON.stringify(current)
+    }
+    function displayUsedCreditHistory(points, snapshot, current, enabled) {
+        if (!enabled || !sameUsedCreditHistorySnapshot(snapshot, current) || !points.length) return points
         const last = points[points.length - 1]
-        const cents = adjustUsedCredit(last.balance_cents, currency, accounts, enabled)
+        if (last.date !== snapshot.date) return points
+        if (snapshot.ids.length === 1 && snapshot.entries.length && snapshot.entries[0][1] !== last.balance_cents) return points
+        let cents = last.balance_cents
+        for (const entry of snapshot.entries) {
+            const delta = -entry[2] - entry[1]
+            if (!Number.isSafeInteger(delta)) continue
+            const next = cents + delta
+            if (!Number.isSafeInteger(next)) return points
+            cents = next
+        }
         if (cents === last.balance_cents) return points
         return points.slice(0, -1).concat([{ date: last.date, balance_cents: cents }])
     }

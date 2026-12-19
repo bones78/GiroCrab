@@ -1,3 +1,5 @@
+// test: serial-defaults
+import Foundation
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -68,6 +70,65 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(model.account(for: card.id)?.balanceCents, -70_000)
         XCTAssertEqual(UsedCreditDisplay.adjust(130_000, accounts: [card], enabled: true), 125_000)
         XCTAssertEqual(UsedCreditDisplay.adjust(130_000, accounts: [card], enabled: false), 130_000)
+    }
+
+    @MainActor
+    func testHistoryAdjustmentUsesOnlyMatchingPublishedAccountData() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var card = try XCTUnwrap(model.allAccounts.first { $0.kind == .creditCard && $0.currency == "EUR" })
+        model.sidebarSelection = .account(card.id)
+        await model.selectionLoadTask?.value
+        let group = try XCTUnwrap(model.groups.firstIndex { $0.accounts.contains { $0.id == card.id } })
+        let index = try XCTUnwrap(model.groups[group].accounts.firstIndex { $0.id == card.id })
+        let today = DateText.iso(Date())
+        let yesterday = DateText.iso(try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date())))
+        card.connector = .amazonVisa
+        card.balanceCents = -70_000
+        card.creditLimitCents = 500_000
+        card.availableCreditCents = 425_000
+        card.balanceDate = today
+        card.balanceDerived = false
+        model.groups[group].accounts[index] = card
+        model.accountsByID[card.id] = card
+
+        let points = [DailyBalance(date: yesterday, balanceCents: -60_000),
+                      DailyBalance(date: today, balanceCents: -70_000)]
+        let original = model.historyRequest
+        let originalCredit = model.historyCreditContext(for: original.ids)
+        model.publishHistory(points, accounts: original.ids, from: nil, to: nil, credit: originalCredit)
+        XCTAssertEqual(model.displayHistory(showUsedCredit: true).map(\.balanceCents), [-60_000, -75_000])
+        XCTAssertEqual(model.displayHistory(showUsedCredit: false).map(\.balanceCents), [-60_000, -70_000])
+        XCTAssertEqual(model.history.map(\.balanceCents), [-60_000, -70_000])
+
+        // Accounts reload first; the retained history still has the old booked contribution.
+        card.balanceCents = -80_000
+        card.availableCreditCents = 415_000
+        model.groups[group].accounts[index] = card
+        model.accountsByID[card.id] = card
+        XCTAssertEqual(model.displayHistory(showUsedCredit: true).last?.balanceCents, -70_000)
+
+        // Even a delayed reply for the old request must not be used with the newer accounts.
+        model.publishHistory(points, accounts: original.ids, from: nil, to: nil, credit: originalCredit)
+        XCTAssertEqual(model.displayHistory(showUsedCredit: true).last?.balanceCents, -70_000)
+        let updated = model.historyRequest
+        let updatedCredit = model.historyCreditContext(for: updated.ids)
+        let newPoints = [points[0], DailyBalance(date: today, balanceCents: -80_000)]
+        model.publishHistory(newPoints, accounts: updated.ids, from: nil, to: nil, credit: updatedCredit)
+        XCTAssertEqual(model.displayHistory(showUsedCredit: true).last?.balanceCents, -85_000)
+
+        // Same user-group selection but different membership: the old series cannot be corrected
+        // using the new composition. Old/derived bank balances also have no known contribution.
+        typealias Snapshot = UsedCreditDisplay.HistorySnapshot
+        let sum = Snapshot(ids: [card.id, 999], currency: "EUR", date: today, accounts: [card])
+        let changed = Snapshot(ids: [card.id, 998], currency: "EUR", date: today, accounts: [card])
+        XCTAssertEqual(sum.display(newPoints, current: changed, enabled: true).last?.balanceCents, -80_000)
+        card.balanceDate = yesterday
+        let stale = Snapshot(ids: [card.id, 999], currency: "EUR", date: today, accounts: [card])
+        XCTAssertEqual(stale.display(newPoints, current: stale, enabled: true).last?.balanceCents, -80_000)
+        card.balanceDate = today
+        card.balanceDerived = true
+        let derived = Snapshot(ids: [card.id, 999], currency: "EUR", date: today, accounts: [card])
+        XCTAssertEqual(derived.display(newPoints, current: derived, enabled: true).last?.balanceCents, -80_000)
     }
 
     func testUsedCreditRequiresAnIssuerAmountAndLimit() {

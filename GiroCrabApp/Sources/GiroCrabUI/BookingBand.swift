@@ -66,9 +66,9 @@ extension StreamHeaderCard {
     }
 
     private var bandCreditLine: Text? {
-        if visaUsedCredit != nil { return creditLine }
         #if os(macOS)
-        return creditPlacement == .trailing ? creditLine : nil
+        guard let creditPlacement else { return nil }
+        return visaUsedCredit != nil || creditPlacement == .trailing ? creditLine : nil
         #else
         return creditLine
         #endif

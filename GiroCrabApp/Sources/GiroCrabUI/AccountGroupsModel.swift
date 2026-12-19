@@ -5,6 +5,52 @@ import GiroCrabCore
 /// Applies a display-only difference to existing booked totals. Callers supply the
 /// accounts already counted by the original total, including the group's own-sum rule.
 enum UsedCreditDisplay {
+    /// The issuer figures and the booked contribution used by one history request.
+    /// A later account refresh (or a change of group membership) must not correct an older series.
+    struct HistorySnapshot: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
+            let id: Int64
+            let booked: Int64
+            let used: Int64
+        }
+
+        let ids: [Int64]
+        let currency: String
+        let date: String
+        let entries: [Entry]
+
+        init(ids: [Int64], currency: String, date: String, accounts: [Account]) {
+            self.ids = ids.sorted()
+            self.currency = currency
+            self.date = date
+            let selected = Set(ids)
+            // Core can advance an old bank balance by subsequent bookings, or remove future
+            // bookings from a derived balance. Only correct a same-day, bank-dated balance.
+            entries = accounts.compactMap { account -> Entry? in
+                guard selected.contains(account.id), account.currency == currency,
+                      account.kind == .creditCard, !account.isArchived, !account.balanceDerived,
+                      account.balanceDate == date,
+                      let used = account.usedCreditForDisplay(enabled: true) else { return nil }
+                return Entry(id: account.id, booked: account.balanceCents, used: used)
+            }.sorted { $0.id < $1.id }
+        }
+
+        func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Bool) -> [DailyBalance] {
+            guard enabled, self == current, let last = points.last, last.date == date else { return points }
+            // In a one-account history, the Core contribution is directly observable.
+            if ids.count == 1, let entry = entries.first, entry.booked != last.balanceCents { return points }
+            var cents = last.balanceCents
+            for entry in entries {
+                guard let delta = UsedCreditDisplay.adjustment(used: entry.used, booked: entry.booked) else { continue }
+                let (next, overflow) = cents.addingReportingOverflow(delta)
+                guard !overflow else { return points }
+                cents = next
+            }
+            guard cents != last.balanceCents else { return points }
+            return Array(points.dropLast()) + [DailyBalance(date: last.date, balanceCents: cents)]
+        }
+    }
+
     static func adjustment(used: Int64, booked: Int64) -> Int64? {
         let (signed, signOverflow) = Int64(0).subtractingReportingOverflow(used)
         guard !signOverflow else { return nil }
