@@ -155,7 +155,7 @@ ScrollView {
                 onToggled: AppModel.uiDefaults.amazonVisaUsedCredit = checked
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
-                   text: qsTr("Zeigt in der Seitenleiste und im Kopf des Amazon-Visa-Kontos den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, Summen und Auswertungen bleiben unverändert.") }
+                   text: qsTr("Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.") }
             // SettingsView.swift › ViewLayout.lastFetchKey (#815)
             CheckBox {
                 text: qsTr("Letzten Abruf anzeigen")

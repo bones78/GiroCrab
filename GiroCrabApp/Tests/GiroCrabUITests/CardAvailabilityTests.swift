@@ -38,6 +38,14 @@ final class CardAvailabilityTests: XCTestCase {
                                                       available: 480_000, limit: nil))
     }
 
+    func testUsedCreditAdjustmentKeepsDebtSignedInTotals() {
+        XCTAssertEqual(UsedCreditDisplay.adjustment(used: 75_000, booked: -70_000), -5_000)
+        XCTAssertEqual(UsedCreditDisplay.adjustment(used: 0, booked: -70_000), 70_000)
+        XCTAssertEqual(UsedCreditDisplay.adjustment(used: -5_000, booked: 2_000), 3_000)
+        XCTAssertNil(UsedCreditDisplay.adjustment(used: Int64.min, booked: 0))
+        XCTAssertNil(UsedCreditDisplay.adjustment(used: Int64.max, booked: 2))
+    }
+
     func testUsedCreditRequiresAnIssuerAmountAndLimit() {
         XCTAssertEqual(CardAvailability(available: 480_000, limit: 500_000, balance: -15_000)?.used, 20_000)
         XCTAssertEqual(CardAvailability(available: 0, limit: 500_000, balance: -500_000)?.used, 500_000)

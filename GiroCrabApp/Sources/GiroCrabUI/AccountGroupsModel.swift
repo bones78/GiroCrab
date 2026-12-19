@@ -2,6 +2,30 @@ import Foundation
 import SwiftUI
 import GiroCrabCore
 
+/// Applies a display-only difference to existing booked totals. Callers supply the
+/// accounts already counted by the original total, including the group's own-sum rule.
+enum UsedCreditDisplay {
+    static func adjustment(used: Int64, booked: Int64) -> Int64? {
+        let (signed, signOverflow) = Int64(0).subtractingReportingOverflow(used)
+        guard !signOverflow else { return nil }
+        let (delta, overflow) = signed.subtractingReportingOverflow(booked)
+        return overflow ? nil : delta
+    }
+
+    static func adjust(_ cents: Int64, currency: String = "EUR", accounts: [Account], enabled: Bool) -> Int64 {
+        guard enabled else { return cents }
+        func code(_ value: String) -> String { value.isEmpty ? "EUR" : value.uppercased() }
+        var result = cents
+        for account in accounts where code(account.currency) == code(currency) {
+            guard let delta = account.usedCreditAdjustment(enabled: enabled) else { continue }
+            let (next, overflow) = result.addingReportingOverflow(delta)
+            guard !overflow else { return cents }
+            result = next
+        }
+        return result
+    }
+}
+
 extension UserGroup: @retroactive Identifiable {
     public var id: String { uuid }
 }
@@ -32,9 +56,15 @@ extension Account {
                                         available: availableCreditCents, limit: creditLimitCents)
     }
 
-    /// The display preference never changes the signed balance or group totals.
+    /// The card row shows positive used credit; sums use its signed debt instead.
     func sidebarBalanceCents(showUsedCredit: Bool) -> Int64 {
         usedCreditForDisplay(enabled: showUsedCredit) ?? displayBalanceCents
+    }
+
+    /// Display only: debt is negative in totals, unlike the card row's used-credit label.
+    func usedCreditAdjustment(enabled: Bool) -> Int64? {
+        guard !isArchived, let used = usedCreditForDisplay(enabled: enabled) else { return nil }
+        return UsedCreditDisplay.adjustment(used: used, booked: balanceCents)
     }
 
     /// IBAN and account number without spaces, for sidebar / list search.
@@ -445,6 +475,17 @@ extension AppModel {
                 : g.accounts.filter(\.inTotal).map(\.id)
         }
         return ids
+    }
+
+    /// Keep the core's currency totals and membership; only substitute the display difference.
+    func displayUserGroupBalances(_ group: UserGroup, enabled: Bool) -> [CurrencyAmount] {
+        let totals = group.balances.isEmpty
+            ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
+        guard enabled else { return totals }
+        let ids = Set(userGroupBalanceAccountIDs(group.uuid))
+        let accounts = allAccounts.filter { ids.contains($0.id) }
+        return totals.map { CurrencyAmount(currency: $0.currency,
+            cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: enabled)) }
     }
 
     /// Accounts behind the group's balance history chart (#2781): like

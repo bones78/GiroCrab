@@ -195,7 +195,7 @@ struct AppearanceSettings: View {
                     Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
                 }
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                SettingsInfoRow("Amazon Visa: Verbraucht statt Kontostand anzeigen", help: Text("Zeigt in der Seitenleiste und im Kopf des Amazon-Visa-Kontos den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, Summen und Auswertungen bleiben unverändert.")) {
+                SettingsInfoRow("Amazon Visa: Verbraucht statt Kontostand anzeigen", help: Text("Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
                     Toggle("Amazon Visa: Verbraucht statt Kontostand anzeigen", isOn: $showVisaUsedCredit)
                 }
             } header: { Text("Übersicht").appSectionHeader() }

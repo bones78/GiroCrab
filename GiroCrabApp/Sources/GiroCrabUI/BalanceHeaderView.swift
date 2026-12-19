@@ -294,7 +294,7 @@ struct StreamHeaderCard: View {
         switch model.shownSelection {
         case .allAccounts, .none:
             let counted = String(localized: "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite.")
-            guard !compactHeader, model.headerOverallTotal != nil else { return counted }
+            guard !compactHeader, model.displayHeaderOverallTotal(showUsedCredit: showVisaUsedCredit) != nil else { return counted }
             return counted + " " + String(localized: "Die Summe aller Konten steht darunter.")
         default: return ""
         }
@@ -343,9 +343,9 @@ struct StreamHeaderCard: View {
         account?.usedCreditForDisplay(enabled: showVisaUsedCredit)
     }
 
-    /// Presentation only: the account and all totals still use the booked balance.
+    /// Presentation only: the Core and the booked balance stay unchanged.
     private var displayBalance: (label: String, cents: Int64)? {
-        guard let balance = model.headerBalance else { return nil }
+        guard let balance = model.displayHeaderBalance(showUsedCredit: showVisaUsedCredit) else { return nil }
         guard let used = visaUsedCredit else { return balance }
         return (String(localized: "Verbraucht"), used)
     }
@@ -372,7 +372,7 @@ struct StreamHeaderCard: View {
             }
             if !compactHeader {
                 // „Alle Konten“: the sidebar's total beside „Verfügbar“ (#2560)
-                if let overall = model.headerOverallTotal {
+                if let overall = model.displayHeaderOverallTotal(showUsedCredit: showVisaUsedCredit) {
                     OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: stacked)
                 }
                 #if os(iOS)
@@ -401,7 +401,7 @@ struct StreamHeaderCard: View {
                     .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             }
-            if account == nil, let split = model.headerTotalSplit {
+            if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: showVisaUsedCredit) {
                 Text("Zusätzlich: \(split.others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
@@ -614,7 +614,7 @@ struct StreamHeaderCard: View {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
-            BalanceChart(points: model.history, currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
+            BalanceChart(points: model.displayHistory(showUsedCredit: showVisaUsedCredit), currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
                          preferredChartHeight: headerChartHeight) { model.jumpToDay($0) }
         }
     }

@@ -26,7 +26,7 @@ Card {
         return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
                               : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
     }
-    // Presentation only; totals and charts retain the booked amount.
+    // Presentation only; booked balances and past chart points remain unchanged.
     readonly property var visaUsed: Fmt.visaUsedCredit(account, AppModel.uiDefaults.amazonVisaUsedCredit)
     readonly property bool usesVisaHeader: !selectedItem && !!AppModel.headerBalance && visaUsed !== null
     readonly property var balance: selectedItem
@@ -35,12 +35,12 @@ Card {
         ? { label: qsTr("Restschuld"), cents: -account.balance_cents }
         : usesVisaHeader
         ? { label: qsTr("Verbraucht"), cents: visaUsed }
-        : AppModel.headerBalance
+        : AppModel.displayHeaderBalance
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
     /// The item's history follows the selected period like the account chart.
     readonly property var chartPoints: {
-        if (!selectedItem) return AppModel.history
+        if (!selectedItem) return AppModel.displayHistory
         const r = AppModel.periodRange()
         return AppModel.selectedAssetHistory.filter(p => (!r[0] || p.date >= r[0]) && (!r[1] || p.date <= r[1]))
     }
@@ -211,7 +211,7 @@ Card {
                 }
                 // #569: the total adds up the base currency only, further currencies stand apart
                 Text {
-                    readonly property var split: card.account === null && !card.selectedItem ? AppModel.headerTotalSplit : null
+                    readonly property var split: card.account === null && !card.selectedItem ? AppModel.displayHeaderTotalSplit : null
                     visible: split !== null
                     Layout.alignment: Qt.AlignRight
                     text: split ? qsTr("Zusätzlich: %1").arg(split.others.map(o => Fmt.money(o.cents, o.currency)).join(" · ")) : ""

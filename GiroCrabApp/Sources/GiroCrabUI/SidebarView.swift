@@ -474,7 +474,7 @@ struct SidebarView: View {
             // Plain rows instead of List sections: macOS would otherwise
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
-                name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
+                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -512,7 +512,7 @@ struct SidebarView: View {
                     }
                 }
                 SectionHeader(
-                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
+                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -895,14 +895,13 @@ private struct SidebarSelectionList<Content: View>: View {
                                         currency: account.currency)
                 return SidebarValueColumns.accountValueWidth(width, newCount: Int(account.newCount), textScale: textScale)
             }
-        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts)
+        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit)
             .map { amountWidth($0.cents, currency: $0.currency) }
         let groupWidths = model.userGroups.flatMap { group in
-            group.balances.isEmpty ? [amountWidth(group.balanceCents)] :
-                group.balances.map { amountWidth($0.cents, currency: $0.currency) }
+            model.displayUserGroupBalances(group, enabled: showVisaUsedCredit).map { amountWidth($0.cents, currency: $0.currency) }
         }
-        let sectionWidths = model.groups.map { amountWidth($0.balanceCents) }
-            + model.bankGroups.map { amountWidth($0.balanceCents) }
+        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
+            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
         func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
             nodes.reduce(0) { widest, node in
                 max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),

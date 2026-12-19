@@ -23,8 +23,57 @@ const ctx = { qsTr: s => s, Fmt: { money: (c, cur) => `${c} ${cur}` } };
 vm.createContext(ctx);
 vm.runInContext(`String.prototype.arg = function (v) { return this.replace(/%\\d/, v) };
 function creditLine(a) {${bodyAfter("function creditLine(a)")}}
-function visaUsedCredit(a, enabled) {${bodyAfter("function visaUsedCredit(a, enabled)", fmtSource)}}`, ctx);
+function visaUsedCredit(a, enabled) {${bodyAfter("function visaUsedCredit(a, enabled)", fmtSource)}}
+function adjustUsedCredit(cents, currency, accounts, enabled) {${bodyAfter("function adjustUsedCredit(cents, currency, accounts, enabled)", fmtSource)}}
+function displayUsedCreditHistory(points, today, currency, accounts, enabled) {${bodyAfter("function displayUsedCreditHistory(points, today, currency, accounts, enabled)", fmtSource)}}`, ctx);
 const card = (o = {}) => ({ balance_cents: -12000, currency: "EUR", credit_limit_cents: null, available_credit_cents: null, ...o });
+
+test("display totals use signed debt and leave booked values and other currencies alone", () => {
+    const visa = card({connector: "AmazonVisa", balance_cents: -70000, credit_limit_cents: 500000, available_credit_cents: 425000});
+    const amex = {...visa, connector: "AmericanExpress"};
+    const archived = {...visa, archived_unix: 1};
+    assert.equal(ctx.adjustUsedCredit(130000, "EUR", [visa, amex, archived], true), 125000);
+    assert.equal(ctx.adjustUsedCredit(130000, "EUR", [visa], false), 130000);
+    assert.equal(ctx.adjustUsedCredit(130000, "USD", [visa], true), 130000);
+    assert.equal(ctx.adjustUsedCredit(130000, "EUR", [{...visa, available_credit_cents: null}], true), 130000);
+    assert.equal(visa.balance_cents, -70000);
+});
+test("only today's point reflects authorizations; the source history stays unchanged", () => {
+    const visa = card({connector: "AmazonVisa", balance_cents: -70000, credit_limit_cents: 500000, available_credit_cents: 425000});
+    const points = [{date: "2026-12-18", balance_cents: -60000}, {date: "2026-12-19", balance_cents: -70000}];
+    const display = ctx.displayUsedCreditHistory(points, "2026-12-19", "EUR", [visa], true);
+    assert.equal(display[0].balance_cents, -60000);
+    assert.equal(display[1].balance_cents, -75000);
+    assert.equal(points[1].balance_cents, -70000);
+    assert.equal(ctx.displayUsedCreditHistory(points, "2026-12-20", "EUR", [visa], true), points);
+    assert.equal(ctx.displayUsedCreditHistory(points, "2026-12-19", "EUR", [visa], false), points);
+});
+// Exercise the real aggregate and membership functions, not a second implementation.
+vm.runInContext(`
+function accountTotals(showUsedCredit) {${bodyAfter("function accountTotals(showUsedCredit)", modelSource)}}
+function userGroupBalanceAccounts(uuid) {${bodyAfter("function userGroupBalanceAccounts(uuid)", modelSource)}}`, ctx);
+ctx.Fmt.adjustUsedCredit = ctx.adjustUsedCredit;
+
+test("overall display totals include only counted accounts and preserve each currency", () => {
+    const visa = card({connector: "AmazonVisa", balance_cents: -70000, credit_limit_cents: 500000, available_credit_cents: 425000, in_total: true});
+    ctx.allAccounts = [visa, {...visa, in_total: false}, {currency: "EUR", balance_cents: 200000, in_total: true},
+                       {currency: "USD", balance_cents: 12345, in_total: true}];
+    const totals = enabled => JSON.parse(JSON.stringify(ctx.accountTotals(enabled)));
+    assert.deepEqual(totals(false), [{currency: "USD", cents: 12345}, {currency: "EUR", cents: 130000}]);
+    assert.deepEqual(totals(true), [{currency: "USD", cents: 12345}, {currency: "EUR", cents: 125000}]);
+});
+test("excluded group own-sum still excludes independently excluded children and archived accounts", () => {
+    const active = {id: 1, in_total: false, include_in_total: true, archived_unix: null};
+    const excluded = {...active, id: 2, include_in_total: false};
+    const archived = {...active, id: 3, archived_unix: 1};
+    const child = {...active, id: 4};
+    ctx.userGroupSubtree = () => [
+        {depth: 0, in_total: false, include_in_total: false, accounts: [active, excluded, archived]},
+        {depth: 1, include_in_total: false, accounts: [{...active, id: 5}]},
+        {depth: 2, include_in_total: true, accounts: [{...active, id: 6}]},
+        {depth: 1, include_in_total: true, accounts: [child]}];
+    assert.deepEqual(Array.from(ctx.userGroupBalanceAccounts("group"), a => a.id), [1, 4]);
+});
 
 test("without a credit line or an available figure nothing is shown", () => {
     assert.equal(ctx.creditLine(null), "");
