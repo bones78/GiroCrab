@@ -68,20 +68,15 @@ QtObject {
         const activeIDs = []
         const selected = new Set(ids)
         const seen = new Set()
-        let bookedTotal = 0
+        let complete = true
         for (const a of accounts) {
             if (!selected.has(a.id)) continue
-            if (seen.has(a.id)) bookedTotal = null
+            if (seen.has(a.id)) complete = false
             seen.add(a.id)
             // Core's aggregate archive cutoff excludes archived balances from today's point,
             // not from the historical selection. A lone archived account has no eligible entry.
             if (a.archived_unix !== null && a.archived_unix !== undefined) continue
             activeIDs.push(a.id)
-            const next = bookedTotal + a.balance_cents
-            if (bookedTotal === null || a.currency !== currency
-                    || a.kind === "Brokerage" || a.kind === "Loan"
-                    || !Number.isSafeInteger(a.balance_cents) || !Number.isSafeInteger(next)) bookedTotal = null
-            else bookedTotal = next
             if (a.currency !== currency || a.kind !== "CreditCard"
                     || a.balance_derived !== false || a.balance_date !== date) continue
             const used = visaUsedCredit(a, true)
@@ -89,23 +84,27 @@ QtObject {
             entries.push([a.id, a.balance_cents, used])
         }
         entries.sort((a, b) => a[0] - b[0])
-        if (seen.size !== selected.size) bookedTotal = null
+        if (seen.size !== selected.size) complete = false
         return { ids: ids.slice().sort((a, b) => a - b), activeIDs: activeIDs.sort((a, b) => a - b),
-                 currency: currency, date: date, bookedTotal: bookedTotal, entries: entries }
+                 currency: currency, date: date, complete: complete, entries: entries }
     }
     function sameUsedCreditHistorySnapshot(snapshot, current) {
         return snapshot !== null && current !== null && JSON.stringify(snapshot) === JSON.stringify(current)
     }
-    function displayUsedCreditHistory(points, snapshot, current, enabled) {
-        if (!enabled || !sameUsedCreditHistorySnapshot(snapshot, current) || !points.length) return points
+    function displayUsedCreditHistory(points, snapshot, current, enabled, core) {
+        if (!enabled || !sameUsedCreditHistorySnapshot(snapshot, current) || !points.length || !core) return points
         const last = points[points.length - 1]
-        // The account list and history are separate Core reads. Only project a complete UI
-        // booked total that agrees with today's Core point, including for several accounts.
-        if (last.date !== snapshot.date || snapshot.bookedTotal === null
-                || snapshot.bookedTotal !== last.balance_cents) return points
-        let cents = snapshot.bookedTotal
-        for (const entry of snapshot.entries) {
-            const delta = -entry[2] - entry[1]
+        // Verify issuer observations against the actual Core read, not the current sum of
+        // unrelated accounts (which can include future-dated bookings).
+        const contributions = core.contributions.slice().sort((a, b) => a.account_id - b.account_id)
+        if (!snapshot.complete || last.date !== snapshot.date
+                || JSON.stringify(core.active_account_ids.slice().sort((a, b) => a - b)) !== JSON.stringify(snapshot.activeIDs)
+                || JSON.stringify(contributions.map(c => [c.account_id, c.booked_cents, c.used_cents])) !== JSON.stringify(snapshot.entries)) return points
+        let cents = last.balance_cents
+        if (!Number.isSafeInteger(cents)) return points
+        for (const entry of contributions) {
+            if (!Number.isSafeInteger(entry.contribution_cents)) return points
+            const delta = -entry.used_cents - entry.contribution_cents
             if (!Number.isSafeInteger(delta)) continue
             const next = cents + delta
             if (!Number.isSafeInteger(next)) return points

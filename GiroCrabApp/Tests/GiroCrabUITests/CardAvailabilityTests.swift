@@ -93,9 +93,17 @@ final class CardAvailabilityTests: XCTestCase {
 
         let points = [DailyBalance(date: yesterday, balanceCents: -60_000),
                       DailyBalance(date: today, balanceCents: -70_000)]
+        func core(_ points: [DailyBalance], _ active: [Int64], _ booked: Int64 = -70_000,
+                  _ used: Int64 = 75_000, contribution: Int64? = nil) -> BalanceHistoryWithVisa {
+            BalanceHistoryWithVisa(points: points, activeAccountIds: active, contributions: [
+                VisaHistoryContribution(accountId: card.id, bookedCents: booked,
+                                        contributionCents: contribution ?? booked, usedCents: used)
+            ])
+        }
+
         let original = model.historyRequest
         let originalCredit = model.historyCreditContext(for: original.ids)
-        model.publishHistory(points, accounts: original.ids, from: nil, to: nil, credit: originalCredit)
+        model.publishHistory(core(points, [card.id]), accounts: original.ids, from: nil, to: nil, credit: originalCredit)
         XCTAssertEqual(model.displayHistory(showUsedCredit: true).map(\.balanceCents), [-60_000, -75_000])
         XCTAssertEqual(model.displayHistory(showUsedCredit: false).map(\.balanceCents), [-60_000, -70_000])
         XCTAssertEqual(model.history.map(\.balanceCents), [-60_000, -70_000])
@@ -108,12 +116,12 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(model.displayHistory(showUsedCredit: true).last?.balanceCents, -70_000)
 
         // Even a delayed reply for the old request must not be used with the newer accounts.
-        model.publishHistory(points, accounts: original.ids, from: nil, to: nil, credit: originalCredit)
+        model.publishHistory(core(points, [card.id]), accounts: original.ids, from: nil, to: nil, credit: originalCredit)
         XCTAssertEqual(model.displayHistory(showUsedCredit: true).last?.balanceCents, -70_000)
         let updated = model.historyRequest
         let updatedCredit = model.historyCreditContext(for: updated.ids)
         let newPoints = [points[0], DailyBalance(date: today, balanceCents: -80_000)]
-        model.publishHistory(newPoints, accounts: updated.ids, from: nil, to: nil, credit: updatedCredit)
+        model.publishHistory(core(newPoints, [card.id], -80_000, 85_000), accounts: updated.ids, from: nil, to: nil, credit: updatedCredit)
         XCTAssertEqual(model.displayHistory(showUsedCredit: true).last?.balanceCents, -85_000)
 
         typealias Snapshot = UsedCreditDisplay.HistorySnapshot
@@ -123,22 +131,27 @@ final class CardAvailabilityTests: XCTestCase {
         let groupIDs = [card.id, checking.id]
         let captured = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
         let groupPoints = [DailyBalance(date: today, balanceCents: 120_000)]
-        XCTAssertEqual(captured.display(groupPoints, current: captured, enabled: true).last?.balanceCents, 115_000)
-        // The Core can see a newer booking before the new account list arrives.
-        let newerGroupPoints = [DailyBalance(date: today, balanceCents: 110_000)]
-        XCTAssertEqual(captured.display(newerGroupPoints, current: captured, enabled: true).last?.balanceCents, 110_000)
+        let active = [card.id, checking.id]
+        let groupCore = core(groupPoints, active, -80_000, 85_000)
+        XCTAssertEqual(captured.display(groupPoints, current: captured, enabled: true, core: groupCore).last?.balanceCents, 115_000)
+        // The offline account's listed balance includes a future debit, but the Core point
+        // does not. The card's contribution is still correct and must be projected.
+        let futurePoints = [DailyBalance(date: today, balanceCents: 130_000)]
+        let futureCore = core(futurePoints, active, -80_000, 85_000)
+        XCTAssertEqual(captured.display(futurePoints, current: captured, enabled: true, core: futureCore).last?.balanceCents, 125_000)
+        let staleCore = core(groupPoints, active, -70_000, 75_000)
+        XCTAssertEqual(captured.display(groupPoints, current: captured, enabled: true, core: staleCore).last?.balanceCents, 120_000)
+        let actualCore = core(groupPoints, active, -80_000, 85_000, contribution: -82_000)
+        XCTAssertEqual(captured.display(groupPoints, current: captured, enabled: true, core: actualCore).last?.balanceCents, 117_000)
         checking.balanceCents += 10_000
         let changedTotal = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
-        XCTAssertEqual(captured.display(groupPoints, current: changedTotal, enabled: true).last?.balanceCents, 120_000)
+        XCTAssertEqual(captured.display(groupPoints, current: changedTotal, enabled: true, core: groupCore).last?.balanceCents, 115_000)
         let incomplete = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card])
-        XCTAssertEqual(incomplete.display(groupPoints, current: incomplete, enabled: true).last?.balanceCents, 120_000)
-        checking.currency = "USD"
-        let foreign = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
-        XCTAssertEqual(foreign.display(groupPoints, current: foreign, enabled: true).last?.balanceCents, 120_000)
+        XCTAssertEqual(incomplete.display(groupPoints, current: incomplete, enabled: true, core: groupCore).last?.balanceCents, 120_000)
+        let changedMembership = core(groupPoints, [card.id], -80_000, 85_000)
+        XCTAssertEqual(captured.display(groupPoints, current: captured, enabled: true, core: changedMembership).last?.balanceCents, 120_000)
 
-        // Archived accounts contribute to past points, never today's aggregate. A residual
-        // archived balance must neither suppress the correct projection nor mask a stale reply.
-        checking.currency = "EUR"
+        // Archived accounts contribute to past points, never today's aggregate.
         checking.balanceCents = 200_000
         var archived = card
         archived.id = -999
@@ -148,42 +161,42 @@ final class CardAvailabilityTests: XCTestCase {
         let archiveAccounts = [card, checking, archived]
         let withArchive = Snapshot(ids: archiveIDs, currency: "EUR", date: today, accounts: archiveAccounts)
         let archivePoints = [DailyBalance(date: yesterday, balanceCents: 130_000), groupPoints[0]]
-        XCTAssertEqual(withArchive.display(archivePoints, current: withArchive, enabled: true).map(\.balanceCents),
+        let archiveCore = core(archivePoints, active, -80_000, 85_000)
+        XCTAssertEqual(withArchive.display(archivePoints, current: withArchive, enabled: true, core: archiveCore).map(\.balanceCents),
                        [130_000, 115_000])
-        XCTAssertEqual(withArchive.display(archivePoints, current: withArchive, enabled: false).map(\.balanceCents),
+        XCTAssertEqual(withArchive.display(archivePoints, current: withArchive, enabled: false, core: archiveCore).map(\.balanceCents),
                        [130_000, 120_000])
-        XCTAssertEqual(withArchive.display(newerGroupPoints, current: withArchive, enabled: true).last?.balanceCents, 110_000)
         let missingArchive = Snapshot(ids: archiveIDs, currency: "EUR", date: today, accounts: [card, checking])
-        XCTAssertEqual(missingArchive.display(groupPoints, current: missingArchive, enabled: true).last?.balanceCents, 120_000)
+        XCTAssertEqual(missingArchive.display(groupPoints, current: missingArchive, enabled: true, core: groupCore).last?.balanceCents, 120_000)
         let duplicateArchive = Snapshot(ids: archiveIDs, currency: "EUR", date: today, accounts: archiveAccounts + [archived])
-        XCTAssertEqual(duplicateArchive.display(groupPoints, current: duplicateArchive, enabled: true).last?.balanceCents, 120_000)
+        XCTAssertEqual(duplicateArchive.display(groupPoints, current: duplicateArchive, enabled: true, core: groupCore).last?.balanceCents, 120_000)
         let archivedOnly = Snapshot(ids: [archived.id], currency: "EUR", date: today, accounts: [archived])
-        XCTAssertEqual(archivedOnly.display([DailyBalance(date: today, balanceCents: -10_000)],
-                                            current: archivedOnly, enabled: true).last?.balanceCents, -10_000)
+        let raw = [DailyBalance(date: today, balanceCents: -10_000)]
+        let rawCore = BalanceHistoryWithVisa(points: raw, activeAccountIds: [], contributions: [])
+        XCTAssertEqual(archivedOnly.display(raw, current: archivedOnly, enabled: true, core: rawCore).last?.balanceCents, -10_000)
 
-        // Archive state is part of snapshot identity, even when the total does not change.
+        // Changing archive state or membership invalidates the old projection.
         checking.balanceCents = 0
         let zeroActive = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
         checking.archivedUnix = 1
         let zeroArchived = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
-        XCTAssertEqual(zeroActive.display(newPoints, current: zeroArchived, enabled: true).last?.balanceCents, -80_000)
-        XCTAssertEqual(zeroArchived.display(newPoints, current: zeroArchived, enabled: true).last?.balanceCents, -85_000)
+        let zeroCore = core(newPoints, [card.id], -80_000, 85_000)
+        XCTAssertEqual(zeroActive.display(newPoints, current: zeroArchived, enabled: true, core: zeroCore).last?.balanceCents, -80_000)
+        XCTAssertEqual(zeroArchived.display(newPoints, current: zeroArchived, enabled: true, core: zeroCore).last?.balanceCents, -85_000)
         checking.archivedUnix = nil
 
-        // Same user-group selection but different membership: the old series cannot be corrected
-        // using the new composition. Old/derived bank balances also have no known contribution.
-        checking.currency = "EUR"
         checking.balanceCents = 200_000
         let sum = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
         let changed = Snapshot(ids: [card.id], currency: "EUR", date: today, accounts: [card])
-        XCTAssertEqual(sum.display(groupPoints, current: changed, enabled: true).last?.balanceCents, 120_000)
+        XCTAssertEqual(sum.display(groupPoints, current: changed, enabled: true, core: groupCore).last?.balanceCents, 120_000)
         card.balanceDate = yesterday
         let stale = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
-        XCTAssertEqual(stale.display(groupPoints, current: stale, enabled: true).last?.balanceCents, 120_000)
+        let noIssuer = BalanceHistoryWithVisa(points: groupPoints, activeAccountIds: active, contributions: [])
+        XCTAssertEqual(stale.display(groupPoints, current: stale, enabled: true, core: noIssuer).last?.balanceCents, 120_000)
         card.balanceDate = today
         card.balanceDerived = true
         let derived = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
-        XCTAssertEqual(derived.display(groupPoints, current: derived, enabled: true).last?.balanceCents, 120_000)
+        XCTAssertEqual(derived.display(groupPoints, current: derived, enabled: true, core: noIssuer).last?.balanceCents, 120_000)
     }
 
     func testUsedCreditRequiresAnIssuerAmountAndLimit() {

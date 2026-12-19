@@ -1129,17 +1129,17 @@ QtObject {
         reloadCategoryHistory()
         loadOffMain("history", () => {
             const req = historyRequest()
-            return { calls: [[req.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: req.ids, days: req.days }]],
+            return { calls: [["balance_history_with_visa", { account_ids: req.ids, days: req.days, aggregate: req.aggregate }]],
                      ctx: { range: periodRange(), request: req } }
         }, (r, ctx) => publishHistory(r[0], ctx.range, ctx.request), () => {})
     }
     /// AppModel+Loading.swift › publishHistory: the chart's points change together with their
     /// currency and the selection they belong to, both taken from the request that loaded them.
-    function publishHistory(points, range, request) {
-        history = trimHistory(points, range)
+    function publishHistory(response, range, request) {
+        history = trimHistory(response.points, range)
         historyCurrency = request.currency
         historySelection = request.selection
-        historyCreditSnapshot = Fmt.sameUsedCreditHistorySnapshot(request.credit, historyRequest().credit) ? request.credit : null
+        historyCreditSnapshot = Fmt.sameUsedCreditHistorySnapshot(request.credit, historyRequest().credit) ? { context: request.credit, core: response } : null
     }
     /// AppModel+Loading.swift › categoryHistoryRequest: null unless a category is selected.
     function categoryHistoryCall() {
@@ -1383,7 +1383,7 @@ QtObject {
             if (parts.categories) calls.push(categoriesCall(r))
             const uncategorized = parts.categories ? uncategorizedCountCall() : null
             if (uncategorized) calls.push(uncategorized)
-            calls.push([h.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: h.ids, days: h.days }])
+            calls.push(["balance_history_with_visa", { account_ids: h.ids, days: h.days, aggregate: h.aggregate }])
             const categoryChart = categoryHistoryCall()
             if (categoryChart) calls.push(categoryChart)
             const held = heldBookingIDs()
@@ -2049,8 +2049,8 @@ QtObject {
         return { label: hb.label, cents: split ? split.cents : Fmt.adjustUsedCredit(hb.cents, "EUR", displayHeaderAccounts, true) }
     }
     readonly property var displayHistory: {
-        if (!uiDefaults.amazonVisaUsedCredit || historySelection !== sidebarSelection) return history
-        return Fmt.displayUsedCreditHistory(history, historyCreditSnapshot, historyRequest().credit, true)
+        if (!uiDefaults.amazonVisaUsedCredit || historySelection !== sidebarSelection || !historyCreditSnapshot) return history
+        return Fmt.displayUsedCreditHistory(history, historyCreditSnapshot.context, historyRequest().credit, true, historyCreditSnapshot.core)
     }
     readonly property var headerBalanceUnsplit: {
         const sel = sidebarSelection

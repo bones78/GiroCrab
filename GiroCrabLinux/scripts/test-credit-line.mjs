@@ -27,7 +27,7 @@ function visaUsedCredit(a, enabled) {${bodyAfter("function visaUsedCredit(a, ena
 function adjustUsedCredit(cents, currency, accounts, enabled) {${bodyAfter("function adjustUsedCredit(cents, currency, accounts, enabled)", fmtSource)}}
 function usedCreditHistorySnapshot(ids, currency, date, accounts) {${bodyAfter("function usedCreditHistorySnapshot(ids, currency, date, accounts)", fmtSource)}}
 function sameUsedCreditHistorySnapshot(snapshot, current) {${bodyAfter("function sameUsedCreditHistorySnapshot(snapshot, current)", fmtSource)}}
-function displayUsedCreditHistory(points, snapshot, current, enabled) {${bodyAfter("function displayUsedCreditHistory(points, snapshot, current, enabled)", fmtSource)}}`, ctx);
+function displayUsedCreditHistory(points, snapshot, current, enabled, core) {${bodyAfter("function displayUsedCreditHistory(points, snapshot, current, enabled, core)", fmtSource)}}`, ctx);
 const card = (o = {}) => ({ balance_cents: -12000, currency: "EUR", credit_limit_cents: null, available_credit_cents: null, ...o });
 
 test("display totals use signed debt and leave booked values and other currencies alone", () => {
@@ -48,51 +48,63 @@ const groupPoints = () => [{date: "2026-12-18", balance_cents: 140000}, {date: t
 const chartPoints = () => [{date: "2026-12-18", balance_cents: -60000}, {date: today, balance_cents: -70000}];
 const snapshot = (ids, accounts, date = today) => ctx.usedCreditHistorySnapshot(ids, "EUR", date, accounts);
 
+const coreRead = (points, observed, contribution = null) => ({
+    points, active_account_ids: observed.activeIDs,
+    contributions: observed.entries.map(([id, booked, used]) => ({
+        account_id: id, booked_cents: booked, used_cents: used, contribution_cents: contribution ?? booked
+    }))
+});
+const project = (points, captured, current, enabled, core = coreRead(points, captured)) =>
+    ctx.displayUsedCreditHistory(points, captured, current, enabled, core);
+
 test("only today's point reflects authorizations; the source history stays unchanged", () => {
     const visa = chartVisa(), points = chartPoints(), captured = snapshot([1], [visa]);
-    const display = ctx.displayUsedCreditHistory(points, captured, captured, true);
+    const display = project(points, captured, captured, true);
     assert.equal(display[0].balance_cents, -60000);
     assert.equal(display[1].balance_cents, -75000);
     assert.equal(points[1].balance_cents, -70000);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, snapshot([1], [visa], "2026-12-20"), true), points);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, false), points);
+    assert.equal(project(points, captured, snapshot([1], [visa], "2026-12-20"), true), points);
+    assert.equal(project(points, captured, captured, false), points);
 });
 test("history cannot mix a retained series with a newer booked or issuer balance", () => {
     const visa = chartVisa(), points = chartPoints(), captured = snapshot([1], [visa]);
     visa.balance_cents = -80000;
     visa.available_credit_cents = 415000;
     const updated = snapshot([1], [visa]);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, updated, true), points);
-    assert.equal(ctx.displayUsedCreditHistory(points, updated, updated, true), points); // mismatched single-account Core point
+    assert.equal(project(points, captured, updated, true), points);
+    assert.equal(project(points, updated, updated, true, coreRead(points, captured)), points); // mismatched Core observation
     const newerPoints = [points[0], {date: today, balance_cents: -80000}];
-    assert.equal(ctx.displayUsedCreditHistory(newerPoints, updated, updated, true)[1].balance_cents, -85000);
+    assert.equal(project(newerPoints, updated, updated, true)[1].balance_cents, -85000);
     // Captured primitives were not mutated with the account.
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, true)[1].balance_cents, -75000);
+    assert.equal(project(points, captured, captured, true)[1].balance_cents, -75000);
 });
 test("same group selection with changed membership cannot use the old history adjustment", () => {
     const visa = chartVisa(), checking = chartChecking(), points = groupPoints(), captured = snapshot([1, 2], [visa, checking]);
     const moved = snapshot([1, 3], [visa, chartChecking(3)]);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, moved, true), points);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, snapshot([2, 1], [checking, visa]), true)[1].balance_cents, 125000);
+    assert.equal(project(points, captured, moved, true), points);
+    assert.equal(project(points, captured, snapshot([2, 1], [checking, visa]), true)[1].balance_cents, 125000);
 });
-test("aggregate history only projects a complete booked total matching the Core point", () => {
+test("aggregate history uses exact Core card contribution despite an unrelated future debit", () => {
     const visa = chartVisa(), checking = chartChecking(), points = groupPoints();
     const captured = snapshot([1, 2], [visa, checking]);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, true)[1].balance_cents, 125000);
-    // Core sees a newer booking before the new account list arrives: both UI snapshots
-    // are still identical, but the Core point has changed.
-    const newerPoints = [points[0], {date: today, balance_cents: 120000}];
-    assert.equal(ctx.displayUsedCreditHistory(newerPoints, captured, captured, true), newerPoints);
+    assert.equal(project(points, captured, captured, true)[1].balance_cents, 125000);
+    // The listed offline balance already includes a future debit of 10000.
+    // Today's actual booked point excludes it, but the Visa observation is current.
+    const datedPoints = [points[0], {date: today, balance_cents: 140000}];
+    assert.equal(project(datedPoints, captured, captured, true)[1].balance_cents, 135000);
+    // Even when the aggregate matches, offsetting changes may hide a stale card.
+    const newerVisa = snapshot([1, 2], [{...visa, balance_cents: -80000, available_credit_cents: 415000}, checking]);
+    assert.equal(project(points, captured, captured, true, coreRead(points, newerVisa)), points);
+    // Subtract the actual today contribution, not the listed card balance.
+    assert.equal(project(points, captured, captured, true, coreRead(points, captured, -72000))[1].balance_cents, 127000);
     const changed = snapshot([1, 2], [visa, {...checking, balance_cents: 210000}]);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, changed, true), points);
-    // Missing, duplicate, foreign or unsafe account balances cannot prove the total.
-    for (const accounts of [[visa], [visa, checking, checking],
-        [visa, {...checking, currency: "USD"}],
-        [visa, {...checking, balance_cents: Number.MIN_SAFE_INTEGER}],
-        [visa, {...checking, kind: "Loan"}]]) {
+    assert.equal(project(points, captured, changed, true)[1].balance_cents, 125000);
+    for (const accounts of [[visa], [visa, checking, checking]]) {
         const unknown = snapshot([1, 2], accounts);
-        assert.equal(ctx.displayUsedCreditHistory(points, unknown, unknown, true), points);
+        assert.equal(project(points, unknown, unknown, true), points);
     }
+    const differentMembership = coreRead(points, snapshot([1], [visa]));
+    assert.equal(project(points, captured, captured, true, differentMembership), points);
     assert.equal(points[1].balance_cents, 130000);
 });
 test("archived accounts remain in past history but not today's comparison total", () => {
@@ -102,27 +114,27 @@ test("archived accounts remain in past history but not today's comparison total"
     const captured = snapshot([1, 2, 3], accounts);
     const points = groupPoints();
     // The historical point can include the archived account; today's point never does.
-    const display = ctx.displayUsedCreditHistory(points, captured, captured, true);
+    const display = project(points, captured, captured, true);
     assert.equal(display[0].balance_cents, 140000);
     assert.equal(display[1].balance_cents, 125000);
     assert.equal(points[1].balance_cents, 130000);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, false), points);
+    assert.equal(project(points, captured, captured, false), points);
     // Keep checking membership, even for an archived account not in today's total.
     const missing = snapshot([1, 2, 3], [visa, checking]);
-    assert.equal(ctx.displayUsedCreditHistory(points, missing, missing, true), points);
+    assert.equal(project(points, missing, missing, true), points);
     const duplicate = snapshot([1, 2, 3], [...accounts, archived]);
-    assert.equal(ctx.displayUsedCreditHistory(points, duplicate, duplicate, true), points);
+    assert.equal(project(points, duplicate, duplicate, true), points);
     const lone = snapshot([3], [archived]);
     const raw = [{date: today, balance_cents: -10000}];
-    assert.equal(ctx.displayUsedCreditHistory(raw, lone, lone, true), raw);
+    assert.equal(project(raw, lone, lone, true), raw);
 });
 test("archiving a zero-balance account invalidates an in-flight history projection", () => {
     const visa = chartVisa(), checking = {...chartChecking(), balance_cents: 0};
     const captured = snapshot([1, 2], [visa, checking]);
     const archived = snapshot([1, 2], [visa, {...checking, archived_unix: 1}]);
     const points = chartPoints();
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, archived, true), points);
-    assert.equal(ctx.displayUsedCreditHistory(points, archived, archived, true)[1].balance_cents, -75000);
+    assert.equal(project(points, captured, archived, true), points);
+    assert.equal(project(points, archived, archived, true)[1].balance_cents, -75000);
 });
 test("archived balance cannot conceal a stale Visa snapshot", () => {
     const visa = chartVisa(), checking = chartChecking();
@@ -131,15 +143,15 @@ test("archived balance cannot conceal a stale Visa snapshot", () => {
     const archived = {...chartChecking(3), archived_unix: 1, balance_cents: -10000};
     const captured = snapshot([1, 2, 3], [visa, checking, archived]);
     const newerPoints = [groupPoints()[0], {date: today, balance_cents: 120000}];
-    assert.equal(ctx.displayUsedCreditHistory(newerPoints, captured, captured, true), newerPoints);
     const refreshed = snapshot([1, 2, 3], [{...visa, balance_cents: -80000, available_credit_cents: 415000}, checking, archived]);
-    assert.equal(ctx.displayUsedCreditHistory(newerPoints, refreshed, refreshed, true)[1].balance_cents, 115000);
+    assert.equal(project(newerPoints, captured, captured, true, coreRead(newerPoints, refreshed)), newerPoints);
+    assert.equal(project(newerPoints, refreshed, refreshed, true)[1].balance_cents, 115000);
 });
 test("older or derived bank balances leave today's Core history unchanged", () => {
     const points = groupPoints(), visa = chartVisa();
     for (const a of [{...visa, balance_date: "2026-12-18"}, {...visa, balance_derived: true}]) {
         const captured = snapshot([1, 2], [a, chartChecking()]);
-        assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, true), points);
+        assert.equal(project(points, captured, captured, true), points);
     }
 });
 // Exercise the real aggregate and membership functions, not a second implementation.
@@ -149,7 +161,7 @@ function userGroupBalanceAccounts(uuid) {${bodyAfter("function userGroupBalanceA
 ctx.Fmt.adjustUsedCredit = ctx.adjustUsedCredit;
 ctx.Fmt.sameUsedCreditHistorySnapshot = ctx.sameUsedCreditHistorySnapshot;
 ctx.Fmt.displayUsedCreditHistory = ctx.displayUsedCreditHistory;
-vm.runInContext(`function publishHistory(points, range, request) {${bodyAfter("function publishHistory(points, range, request)", modelSource)}}
+vm.runInContext(`function publishHistory(response, range, request) {${bodyAfter("function publishHistory(response, range, request)", modelSource)}}
 function displayedHistory() {${bodyAfter("readonly property var displayHistory:", modelSource)}}`, ctx);
 
 test("history publication retains its request's issuer snapshot and rejects stale replies", () => {
@@ -159,12 +171,12 @@ test("history publication retains its request's issuer snapshot and rejects stal
     ctx.trimHistory = pts => pts;
     ctx.historyRequest = () => ({credit: captured});
     const request = {selection: ctx.sidebarSelection, currency: "EUR", credit: captured};
-    ctx.publishHistory(points, [], request);
+    ctx.publishHistory(coreRead(points, captured), [], request);
     assert.equal(ctx.displayedHistory()[1].balance_cents, 125000);
     const changed = snapshot([1, 3], [visa, chartChecking(3)]);
     ctx.historyRequest = () => ({credit: changed});
     assert.equal(ctx.displayedHistory(), points);
-    ctx.publishHistory(points, [], request);
+    ctx.publishHistory(coreRead(points, captured), [], request);
     assert.equal(ctx.historyCreditSnapshot, null);
     assert.equal(ctx.displayedHistory(), points);
 });

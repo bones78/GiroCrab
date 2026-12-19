@@ -172,7 +172,7 @@ public final class AppModel {
     /// the list's, a group with one active dollar account and an archived euro one plots dollars.
     var historyCurrency = "EUR"
     /// Display-only issuer data from the request that produced the current history.
-    var historyCreditSnapshot: UsedCreditDisplay.HistorySnapshot?
+    var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
     var categoryHistory: [CategoryPeriodSum] = []
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.

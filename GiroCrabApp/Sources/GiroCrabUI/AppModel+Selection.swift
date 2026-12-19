@@ -444,9 +444,7 @@ extension AppModel {
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     let pill = try Self.countUncategorizedPill(vault, pillQuery)
                     try Task.checkCancellation()
-                    let history = chart.aggregate
-                        ? try vault.balanceHistoryAggregate(accountIds: chart.ids, days: chart.days)
-                        : try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
+                    let history = try vault.balanceHistoryWithVisa(accountIds: chart.ids, days: chart.days, aggregate: chart.aggregate)
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
                     } ?? []

@@ -487,7 +487,7 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
     // Previously retained issuer metadata must not survive the mismatched publication.
     state.historyCreditSnapshot = singleReq.credit;
     state.sidebarSelection = "bank:mixed";
-    app.publishHistory([{ date: "2026-02-01", balance_cents: 12300 }], ["2026-01-01", "2026-03-01"], singleReq);
+    app.publishHistory({points: [{ date: "2026-02-01", balance_cents: 12300 }], active_account_ids: [4], contributions: []}, ["2026-01-01", "2026-03-01"], singleReq);
     assert.equal(state.historyCurrency, "USD");
     assert.equal(state.historySelection, "account:4");
     assert.equal(state.history.length, 1);

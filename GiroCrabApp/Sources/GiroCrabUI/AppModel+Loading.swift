@@ -1293,9 +1293,7 @@ extension AppModel {
         let credit = historyCreditContext(for: ids)
         let (from, to) = periodRange
         runCore {
-            let pts = aggregate
-                ? try vault.balanceHistoryAggregate(accountIds: ids, days: days)
-                : try vault.balanceHistory(accountIds: ids, days: days)
+            let pts = try vault.balanceHistoryWithVisa(accountIds: ids, days: days, aggregate: aggregate)
             publishHistory(pts, accounts: ids, from: from, to: to, credit: credit)
         }
     }
@@ -1303,12 +1301,16 @@ extension AppModel {
     /// The chart's points and their currency change together: the currency is that of the series
     /// the core returned for `ids` (one account its own, several the EUR sum), never that of a
     /// selection whose points are still loading (#2781).
-    func publishHistory(_ points: [DailyBalance], accounts ids: [Int64], from: String?, to: String?,
+    func publishHistory(_ response: BalanceHistoryWithVisa, accounts ids: [Int64], from: String?, to: String?,
                         credit: UsedCreditDisplay.HistorySnapshot? = nil) {
-        history = Self.trimmedHistory(points, from: from, to: to)
+        history = Self.trimmedHistory(response.points, from: from, to: to)
         historyCurrency = credit?.currency ?? sumCurrency(forAccounts: ids)
         // If the account metadata changed while the Core query ran, do not apply its old data.
-        historyCreditSnapshot = credit == historyCreditContext(for: historyRequest.ids) ? credit : nil
+        if let credit, credit == historyCreditContext(for: historyRequest.ids) {
+            historyCreditSnapshot = .init(context: credit, core: response)
+        } else {
+            historyCreditSnapshot = nil
+        }
     }
 
     func historyCreditContext(for ids: [Int64]) -> UsedCreditDisplay.HistorySnapshot {
