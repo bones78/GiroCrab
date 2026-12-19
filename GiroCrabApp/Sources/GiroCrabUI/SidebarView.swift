@@ -134,6 +134,7 @@ struct SidebarView: View {
     /// The account whose settings sheet is open.
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
