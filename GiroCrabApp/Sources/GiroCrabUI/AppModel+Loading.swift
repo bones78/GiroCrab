@@ -1898,8 +1898,7 @@ extension AppModel {
     /// Display-only totals: the underlying headerBalance and Core sums stay booked.
     private var displayHeaderAccounts: [Account] {
         if case .userGroup(let uuid) = shownSelection {
-            let ids = Set(userGroupBalanceAccountIDs(uuid))
-            return allAccounts.filter { ids.contains($0.id) }
+            return userGroupBalanceAccounts(uuid)
         }
         return headerTotalAccounts ?? []
     }

@@ -30,12 +30,12 @@ enum UsedCreditDisplay {
             let activeAccounts = selectedAccounts.filter { !$0.isArchived }
             activeIDs = activeAccounts.map(\.id).sorted()
             complete = selectedAccounts.count == selected.count && Set(selectedAccounts.map(\.id)) == selected
-            // Core can advance an old bank balance by subsequent bookings, or remove future
-            // bookings from a derived balance. Only correct a same-day, bank-dated balance.
+            // Core supplies the exact day contribution. A derived balance's date can be
+            // the date of its last booking, not the date of the issuer figures.
             entries = activeAccounts.compactMap { account -> Entry? in
                 guard account.currency == currency,
-                      account.kind == .creditCard, !account.balanceDerived,
-                      account.balanceDate == date,
+                      account.kind == .creditCard,
+                      account.balanceDerived || account.balanceDate == date,
                       let used = account.usedCreditForDisplay(enabled: true) else { return nil }
                 return Entry(id: account.id, booked: account.balanceCents, used: used)
             }.sorted { $0.id < $1.id }
@@ -523,9 +523,9 @@ extension AppModel {
     /// archived accounts, no subgroups taken out of the total on their own
     /// (#208), and only effectively included accounts (#337 — the account's
     /// own switch, its group or a group that group is in, archiving).
-    func userGroupBalanceAccountIDs(_ uuid: String) -> [Int64] {
+    func userGroupBalanceAccounts(_ uuid: String) -> [Account] {
         var skipBelow: UInt32?
-        var ids: [Int64] = []
+        var accounts: [Account] = []
         // an excluded selection sums its own accounts (review point 1 on
         // #1100): the chart follows the header's own-sum rule, not the
         // effective flag that the group's exclusion has switched off
@@ -536,11 +536,15 @@ extension AppModel {
                 skipBelow = nil
             }
             if n > 0 && !g.includeInTotal { skipBelow = g.depth; continue }
-            ids += ownSum
-                ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }.map(\.id)
-                : g.accounts.filter(\.inTotal).map(\.id)
+            accounts += ownSum
+                ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }
+                : g.accounts.filter(\.inTotal)
         }
-        return ids
+        return accounts
+    }
+
+    func userGroupBalanceAccountIDs(_ uuid: String) -> [Int64] {
+        userGroupBalanceAccounts(uuid).map(\.id)
     }
 
     /// Keep the core's currency totals and membership; only substitute the display difference.
@@ -548,8 +552,8 @@ extension AppModel {
         let totals = group.balances.isEmpty
             ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
         guard enabled else { return totals }
-        let ids = Set(userGroupBalanceAccountIDs(group.uuid))
-        let accounts = allAccounts.filter { ids.contains($0.id) }
+        // The group total and its member amounts come from the same Core read.
+        let accounts = userGroupBalanceAccounts(group.uuid)
         return totals.map { CurrencyAmount(currency: $0.currency,
             cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: enabled)) }
     }

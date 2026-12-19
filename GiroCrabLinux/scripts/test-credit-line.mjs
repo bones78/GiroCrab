@@ -147,12 +147,23 @@ test("archived balance cannot conceal a stale Visa snapshot", () => {
     assert.equal(project(newerPoints, captured, captured, true, coreRead(newerPoints, refreshed)), newerPoints);
     assert.equal(project(newerPoints, refreshed, refreshed, true)[1].balance_cents, 115000);
 });
-test("older or derived bank balances leave today's Core history unchanged", () => {
-    const points = groupPoints(), visa = chartVisa();
-    for (const a of [{...visa, balance_date: "2026-12-18"}, {...visa, balance_derived: true}]) {
-        const captured = snapshot([1, 2], [a, chartChecking()]);
-        assert.equal(project(points, captured, captured, true), points);
-    }
+test("older bank balances leave today's Core history unchanged", () => {
+    const points = groupPoints(), visa = {...chartVisa(), balance_date: "2026-12-18"};
+    const captured = snapshot([1, 2], [visa, chartChecking()]);
+    assert.equal(project(points, captured, captured, true), points);
+});
+test("derived Visa uses the actual day contribution even with a future-dated card debit", () => {
+    const visa = {...chartVisa(), balance_derived: true, balance_date: "2026-12-20", balance_cents: -80000};
+    const points = groupPoints(); // today: -70000 + 200000, not the listed -80000 + 200000
+    const captured = snapshot([1, 2], [visa, chartChecking()]);
+    const core = {points, active_account_ids: [1, 2], contributions: [{
+        account_id: 1, booked_cents: -80000, contribution_cents: -70000, used_cents: 75000
+    }]};
+    assert.equal(project(points, captured, captured, true, core)[1].balance_cents, 125000);
+    assert.equal(project(points, captured, captured, false, core), points);
+    // Missing or changed issuer observations must not project an outdated series.
+    assert.equal(project(points, captured, captured, true, {...core, contributions: []}), points);
+    assert.equal(project(points, captured, snapshot([1, 2], [{...visa, available_credit_cents: 415000}, chartChecking()]), true, core), points);
 });
 // Exercise the real aggregate and membership functions, not a second implementation.
 vm.runInContext(`

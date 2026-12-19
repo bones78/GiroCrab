@@ -73,6 +73,45 @@ final class CardAvailabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testUserGroupDisplayUsesTheAccountsFromItsOwnSnapshot() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var card = try XCTUnwrap(model.allAccounts.first { $0.kind == .creditCard && $0.currency == "EUR" })
+        let bankIndex = try XCTUnwrap(model.groups.firstIndex { $0.accounts.contains { $0.id == card.id } })
+        let cardIndex = try XCTUnwrap(model.groups[bankIndex].accounts.firstIndex { $0.id == card.id })
+        card.connector = .amazonVisa
+        card.archivedUnix = nil
+        card.includeInTotal = true
+        card.inTotal = true
+        card.balanceCents = -70_000
+        card.creditLimitCents = 500_000
+        card.availableCreditCents = 425_000
+
+        // Two separate reads straddle a fictional bank update.
+        model.groups[bankIndex].accounts[cardIndex] = card
+        model.accountsByID[card.id] = card
+        var latest = card
+        latest.balanceCents = -80_000
+        latest.availableCreditCents = 410_000
+        var group = try XCTUnwrap(model.userGroups.first)
+        group.depth = 0
+        group.includeInTotal = true
+        group.inTotal = true
+        group.accounts = [latest]
+        group.balanceCents = -80_000
+        group.balances = [CurrencyAmount(currency: "EUR", cents: -80_000)]
+        model.sidebarSelection = .userGroup(group.uuid)
+        await model.selectionLoadTask?.value
+        model.userGroups = [group]
+        // Keep the older global account read even after the selection has loaded.
+        model.groups[bankIndex].accounts[cardIndex] = card
+        model.accountsByID[card.id] = card
+        XCTAssertEqual(model.displayUserGroupBalances(group, enabled: false).first?.cents, -80_000)
+        XCTAssertEqual(model.displayUserGroupBalances(group, enabled: true).first?.cents, -90_000)
+        XCTAssertEqual(model.displayHeaderBalance(showUsedCredit: false)?.cents, -80_000)
+        XCTAssertEqual(model.displayHeaderBalance(showUsedCredit: true)?.cents, -90_000)
+    }
+
+    @MainActor
     func testHistoryAdjustmentUsesOnlyMatchingPublishedAccountData() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var card = try XCTUnwrap(model.allAccounts.first { $0.kind == .creditCard && $0.currency == "EUR" })
@@ -193,9 +232,14 @@ final class CardAvailabilityTests: XCTestCase {
         let stale = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
         let noIssuer = BalanceHistoryWithVisa(points: groupPoints, activeAccountIds: active, contributions: [])
         XCTAssertEqual(stale.display(groupPoints, current: stale, enabled: true, core: noIssuer).last?.balanceCents, 120_000)
-        card.balanceDate = today
+        // An additive listed balance can include tomorrow's Visa debit. Core supplies
+        // the booked day contribution separately, so only that amount is replaced.
+        card.balanceDate = DateText.iso(try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: Date())))
         card.balanceDerived = true
         let derived = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        let derivedCore = core(futurePoints, active, -80_000, 85_000, contribution: -70_000)
+        XCTAssertEqual(derived.display(futurePoints, current: derived, enabled: true, core: derivedCore).last?.balanceCents, 115_000)
+        XCTAssertEqual(derived.display(futurePoints, current: derived, enabled: false, core: derivedCore).last?.balanceCents, 130_000)
         XCTAssertEqual(derived.display(groupPoints, current: derived, enabled: true, core: noIssuer).last?.balanceCents, 120_000)
     }
 

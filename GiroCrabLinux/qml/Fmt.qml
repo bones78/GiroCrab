@@ -61,8 +61,8 @@ QtObject {
         }
         return result
     }
-    // UsedCreditDisplay.HistorySnapshot (Swift): only same-day bank balances have
-    // a known contribution to today's Core history point.
+    // UsedCreditDisplay.HistorySnapshot (Swift): Core supplies the exact day contribution.
+    // The date of a derived balance can be the date of its last booking.
     function usedCreditHistorySnapshot(ids, currency, date, accounts) {
         const entries = []
         const activeIDs = []
@@ -78,7 +78,7 @@ QtObject {
             if (a.archived_unix !== null && a.archived_unix !== undefined) continue
             activeIDs.push(a.id)
             if (a.currency !== currency || a.kind !== "CreditCard"
-                    || a.balance_derived !== false || a.balance_date !== date) continue
+                    || (a.balance_derived !== true && a.balance_date !== date)) continue
             const used = visaUsedCredit(a, true)
             if (used === null || !Number.isSafeInteger(a.balance_cents)) continue
             entries.push([a.id, a.balance_cents, used])
