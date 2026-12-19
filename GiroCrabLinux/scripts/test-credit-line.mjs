@@ -95,6 +95,46 @@ test("aggregate history only projects a complete booked total matching the Core 
     }
     assert.equal(points[1].balance_cents, 130000);
 });
+test("archived accounts remain in past history but not today's comparison total", () => {
+    const visa = chartVisa(), checking = chartChecking();
+    const archived = {...chartVisa(), id: 3, archived_unix: 1, balance_cents: -10000};
+    const accounts = [visa, checking, archived];
+    const captured = snapshot([1, 2, 3], accounts);
+    const points = groupPoints();
+    // The historical point can include the archived account; today's point never does.
+    const display = ctx.displayUsedCreditHistory(points, captured, captured, true);
+    assert.equal(display[0].balance_cents, 140000);
+    assert.equal(display[1].balance_cents, 125000);
+    assert.equal(points[1].balance_cents, 130000);
+    assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, false), points);
+    // Keep checking membership, even for an archived account not in today's total.
+    const missing = snapshot([1, 2, 3], [visa, checking]);
+    assert.equal(ctx.displayUsedCreditHistory(points, missing, missing, true), points);
+    const duplicate = snapshot([1, 2, 3], [...accounts, archived]);
+    assert.equal(ctx.displayUsedCreditHistory(points, duplicate, duplicate, true), points);
+    const lone = snapshot([3], [archived]);
+    const raw = [{date: today, balance_cents: -10000}];
+    assert.equal(ctx.displayUsedCreditHistory(raw, lone, lone, true), raw);
+});
+test("archiving a zero-balance account invalidates an in-flight history projection", () => {
+    const visa = chartVisa(), checking = {...chartChecking(), balance_cents: 0};
+    const captured = snapshot([1, 2], [visa, checking]);
+    const archived = snapshot([1, 2], [visa, {...checking, archived_unix: 1}]);
+    const points = chartPoints();
+    assert.equal(ctx.displayUsedCreditHistory(points, captured, archived, true), points);
+    assert.equal(ctx.displayUsedCreditHistory(points, archived, archived, true)[1].balance_cents, -75000);
+});
+test("archived balance cannot conceal a stale Visa snapshot", () => {
+    const visa = chartVisa(), checking = chartChecking();
+    // The old UI sum including the archived balance would accidentally match the
+    // new Core group point after a new booking reduced the active balance.
+    const archived = {...chartChecking(3), archived_unix: 1, balance_cents: -10000};
+    const captured = snapshot([1, 2, 3], [visa, checking, archived]);
+    const newerPoints = [groupPoints()[0], {date: today, balance_cents: 120000}];
+    assert.equal(ctx.displayUsedCreditHistory(newerPoints, captured, captured, true), newerPoints);
+    const refreshed = snapshot([1, 2, 3], [{...visa, balance_cents: -80000, available_credit_cents: 415000}, checking, archived]);
+    assert.equal(ctx.displayUsedCreditHistory(newerPoints, refreshed, refreshed, true)[1].balance_cents, 115000);
+});
 test("older or derived bank balances leave today's Core history unchanged", () => {
     const points = groupPoints(), visa = chartVisa();
     for (const a of [{...visa, balance_date: "2026-12-18"}, {...visa, balance_derived: true}]) {

@@ -15,6 +15,7 @@ enum UsedCreditDisplay {
         }
 
         let ids: [Int64]
+        let activeIDs: [Int64]
         let currency: String
         let date: String
         let bookedTotal: Int64?
@@ -26,12 +27,14 @@ enum UsedCreditDisplay {
             self.date = date
             let selected = Set(ids)
             let selectedAccounts = accounts.filter { selected.contains($0.id) }
+            let activeAccounts = selectedAccounts.filter { !$0.isArchived }
+            activeIDs = activeAccounts.map(\.id).sorted()
             bookedTotal = Self.sumBooked(selectedAccounts, ids: selected, currency: currency)
             // Core can advance an old bank balance by subsequent bookings, or remove future
             // bookings from a derived balance. Only correct a same-day, bank-dated balance.
-            entries = selectedAccounts.compactMap { account -> Entry? in
+            entries = activeAccounts.compactMap { account -> Entry? in
                 guard account.currency == currency,
-                      account.kind == .creditCard, !account.isArchived, !account.balanceDerived,
+                      account.kind == .creditCard, !account.balanceDerived,
                       account.balanceDate == date,
                       let used = account.usedCreditForDisplay(enabled: true) else { return nil }
                 return Entry(id: account.id, booked: account.balanceCents, used: used)
@@ -42,6 +45,10 @@ enum UsedCreditDisplay {
             guard accounts.count == ids.count, Set(accounts.map(\.id)) == ids else { return nil }
             var total: Int64 = 0
             for account in accounts {
+                // Core's aggregate history includes archived accounts only before the archive day.
+                // Keep their IDs for history membership, but not their balances for today's check.
+                // A raw single archived account also has no eligible used-credit entry.
+                if account.isArchived { continue }
                 // These accounts need a different valuation, not a balance-history substitution.
                 guard account.currency == currency, account.kind != .brokerage, account.kind != .loan else { return nil }
                 let (next, overflow) = total.addingReportingOverflow(account.balanceCents)

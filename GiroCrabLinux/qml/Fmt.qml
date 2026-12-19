@@ -65,19 +65,24 @@ QtObject {
     // a known contribution to today's Core history point.
     function usedCreditHistorySnapshot(ids, currency, date, accounts) {
         const entries = []
+        const activeIDs = []
         const selected = new Set(ids)
         const seen = new Set()
         let bookedTotal = 0
         for (const a of accounts) {
             if (!selected.has(a.id)) continue
+            if (seen.has(a.id)) bookedTotal = null
+            seen.add(a.id)
+            // Core's aggregate archive cutoff excludes archived balances from today's point,
+            // not from the historical selection. A lone archived account has no eligible entry.
+            if (a.archived_unix !== null && a.archived_unix !== undefined) continue
+            activeIDs.push(a.id)
             const next = bookedTotal + a.balance_cents
-            if (bookedTotal === null || seen.has(a.id) || a.currency !== currency
+            if (bookedTotal === null || a.currency !== currency
                     || a.kind === "Brokerage" || a.kind === "Loan"
                     || !Number.isSafeInteger(a.balance_cents) || !Number.isSafeInteger(next)) bookedTotal = null
             else bookedTotal = next
-            seen.add(a.id)
             if (a.currency !== currency || a.kind !== "CreditCard"
-                    || (a.archived_unix !== null && a.archived_unix !== undefined)
                     || a.balance_derived !== false || a.balance_date !== date) continue
             const used = visaUsedCredit(a, true)
             if (used === null || !Number.isSafeInteger(a.balance_cents)) continue
@@ -85,8 +90,8 @@ QtObject {
         }
         entries.sort((a, b) => a[0] - b[0])
         if (seen.size !== selected.size) bookedTotal = null
-        return { ids: ids.slice().sort((a, b) => a - b), currency: currency, date: date,
-                 bookedTotal: bookedTotal, entries: entries }
+        return { ids: ids.slice().sort((a, b) => a - b), activeIDs: activeIDs.sort((a, b) => a - b),
+                 currency: currency, date: date, bookedTotal: bookedTotal, entries: entries }
     }
     function sameUsedCreditHistorySnapshot(snapshot, current) {
         return snapshot !== null && current !== null && JSON.stringify(snapshot) === JSON.stringify(current)

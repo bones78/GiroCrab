@@ -118,6 +118,7 @@ final class CardAvailabilityTests: XCTestCase {
 
         typealias Snapshot = UsedCreditDisplay.HistorySnapshot
         var checking = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.currency == "EUR" })
+        checking.archivedUnix = nil
         checking.balanceCents = 200_000
         let groupIDs = [card.id, checking.id]
         let captured = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
@@ -134,6 +135,40 @@ final class CardAvailabilityTests: XCTestCase {
         checking.currency = "USD"
         let foreign = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
         XCTAssertEqual(foreign.display(groupPoints, current: foreign, enabled: true).last?.balanceCents, 120_000)
+
+        // Archived accounts contribute to past points, never today's aggregate. A residual
+        // archived balance must neither suppress the correct projection nor mask a stale reply.
+        checking.currency = "EUR"
+        checking.balanceCents = 200_000
+        var archived = card
+        archived.id = -999
+        archived.archivedUnix = 1
+        archived.balanceCents = -10_000
+        let archiveIDs = [card.id, checking.id, archived.id]
+        let archiveAccounts = [card, checking, archived]
+        let withArchive = Snapshot(ids: archiveIDs, currency: "EUR", date: today, accounts: archiveAccounts)
+        let archivePoints = [DailyBalance(date: yesterday, balanceCents: 130_000), groupPoints[0]]
+        XCTAssertEqual(withArchive.display(archivePoints, current: withArchive, enabled: true).map(\.balanceCents),
+                       [130_000, 115_000])
+        XCTAssertEqual(withArchive.display(archivePoints, current: withArchive, enabled: false).map(\.balanceCents),
+                       [130_000, 120_000])
+        XCTAssertEqual(withArchive.display(newerGroupPoints, current: withArchive, enabled: true).last?.balanceCents, 110_000)
+        let missingArchive = Snapshot(ids: archiveIDs, currency: "EUR", date: today, accounts: [card, checking])
+        XCTAssertEqual(missingArchive.display(groupPoints, current: missingArchive, enabled: true).last?.balanceCents, 120_000)
+        let duplicateArchive = Snapshot(ids: archiveIDs, currency: "EUR", date: today, accounts: archiveAccounts + [archived])
+        XCTAssertEqual(duplicateArchive.display(groupPoints, current: duplicateArchive, enabled: true).last?.balanceCents, 120_000)
+        let archivedOnly = Snapshot(ids: [archived.id], currency: "EUR", date: today, accounts: [archived])
+        XCTAssertEqual(archivedOnly.display([DailyBalance(date: today, balanceCents: -10_000)],
+                                            current: archivedOnly, enabled: true).last?.balanceCents, -10_000)
+
+        // Archive state is part of snapshot identity, even when the total does not change.
+        checking.balanceCents = 0
+        let zeroActive = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        checking.archivedUnix = 1
+        let zeroArchived = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        XCTAssertEqual(zeroActive.display(newPoints, current: zeroArchived, enabled: true).last?.balanceCents, -80_000)
+        XCTAssertEqual(zeroArchived.display(newPoints, current: zeroArchived, enabled: true).last?.balanceCents, -85_000)
+        checking.archivedUnix = nil
 
         // Same user-group selection but different membership: the old series cannot be corrected
         // using the new composition. Old/derived bank balances also have no known contribution.
