@@ -43,6 +43,8 @@ test("display totals use signed debt and leave booked values and other currencie
 const chartVisa = () => card({id: 1, kind: "CreditCard", connector: "AmazonVisa", balance_cents: -70000,
     credit_limit_cents: 500000, available_credit_cents: 425000, balance_date: "2026-12-19", balance_derived: false});
 const today = "2026-12-19";
+const chartChecking = (id = 2) => ({id, kind: "Checking", currency: "EUR", balance_cents: 200000});
+const groupPoints = () => [{date: "2026-12-18", balance_cents: 140000}, {date: today, balance_cents: 130000}];
 const chartPoints = () => [{date: "2026-12-18", balance_cents: -60000}, {date: today, balance_cents: -70000}];
 const snapshot = (ids, accounts, date = today) => ctx.usedCreditHistorySnapshot(ids, "EUR", date, accounts);
 
@@ -68,15 +70,35 @@ test("history cannot mix a retained series with a newer booked or issuer balance
     assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, true)[1].balance_cents, -75000);
 });
 test("same group selection with changed membership cannot use the old history adjustment", () => {
-    const visa = chartVisa(), points = chartPoints(), captured = snapshot([1, 2], [visa]);
-    const moved = snapshot([1, 3], [visa]);
+    const visa = chartVisa(), checking = chartChecking(), points = groupPoints(), captured = snapshot([1, 2], [visa, checking]);
+    const moved = snapshot([1, 3], [visa, chartChecking(3)]);
     assert.equal(ctx.displayUsedCreditHistory(points, captured, moved, true), points);
-    assert.equal(ctx.displayUsedCreditHistory(points, captured, snapshot([2, 1], [visa]), true)[1].balance_cents, -75000);
+    assert.equal(ctx.displayUsedCreditHistory(points, captured, snapshot([2, 1], [checking, visa]), true)[1].balance_cents, 125000);
+});
+test("aggregate history only projects a complete booked total matching the Core point", () => {
+    const visa = chartVisa(), checking = chartChecking(), points = groupPoints();
+    const captured = snapshot([1, 2], [visa, checking]);
+    assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, true)[1].balance_cents, 125000);
+    // Core sees a newer booking before the new account list arrives: both UI snapshots
+    // are still identical, but the Core point has changed.
+    const newerPoints = [points[0], {date: today, balance_cents: 120000}];
+    assert.equal(ctx.displayUsedCreditHistory(newerPoints, captured, captured, true), newerPoints);
+    const changed = snapshot([1, 2], [visa, {...checking, balance_cents: 210000}]);
+    assert.equal(ctx.displayUsedCreditHistory(points, captured, changed, true), points);
+    // Missing, duplicate, foreign or unsafe account balances cannot prove the total.
+    for (const accounts of [[visa], [visa, checking, checking],
+        [visa, {...checking, currency: "USD"}],
+        [visa, {...checking, balance_cents: Number.MIN_SAFE_INTEGER}],
+        [visa, {...checking, kind: "Loan"}]]) {
+        const unknown = snapshot([1, 2], accounts);
+        assert.equal(ctx.displayUsedCreditHistory(points, unknown, unknown, true), points);
+    }
+    assert.equal(points[1].balance_cents, 130000);
 });
 test("older or derived bank balances leave today's Core history unchanged", () => {
-    const points = chartPoints(), visa = chartVisa();
+    const points = groupPoints(), visa = chartVisa();
     for (const a of [{...visa, balance_date: "2026-12-18"}, {...visa, balance_derived: true}]) {
-        const captured = snapshot([1, 2], [a]);
+        const captured = snapshot([1, 2], [a, chartChecking()]);
         assert.equal(ctx.displayUsedCreditHistory(points, captured, captured, true), points);
     }
 });
@@ -91,15 +113,15 @@ vm.runInContext(`function publishHistory(points, range, request) {${bodyAfter("f
 function displayedHistory() {${bodyAfter("readonly property var displayHistory:", modelSource)}}`, ctx);
 
 test("history publication retains its request's issuer snapshot and rejects stale replies", () => {
-    const points = chartPoints(), visa = chartVisa(), captured = snapshot([1, 2], [visa]);
+    const points = groupPoints(), visa = chartVisa(), captured = snapshot([1, 2], [visa, chartChecking()]);
     ctx.sidebarSelection = "userGroup:demo";
     ctx.uiDefaults = {amazonVisaUsedCredit: true};
     ctx.trimHistory = pts => pts;
     ctx.historyRequest = () => ({credit: captured});
     const request = {selection: ctx.sidebarSelection, currency: "EUR", credit: captured};
     ctx.publishHistory(points, [], request);
-    assert.equal(ctx.displayedHistory()[1].balance_cents, -75000);
-    const changed = snapshot([1, 3], [visa]);
+    assert.equal(ctx.displayedHistory()[1].balance_cents, 125000);
+    const changed = snapshot([1, 3], [visa, chartChecking(3)]);
     ctx.historyRequest = () => ({credit: changed});
     assert.equal(ctx.displayedHistory(), points);
     ctx.publishHistory(points, [], request);

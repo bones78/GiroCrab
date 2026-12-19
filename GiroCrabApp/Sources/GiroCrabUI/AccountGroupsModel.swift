@@ -17,6 +17,7 @@ enum UsedCreditDisplay {
         let ids: [Int64]
         let currency: String
         let date: String
+        let bookedTotal: Int64?
         let entries: [Entry]
 
         init(ids: [Int64], currency: String, date: String, accounts: [Account]) {
@@ -24,10 +25,12 @@ enum UsedCreditDisplay {
             self.currency = currency
             self.date = date
             let selected = Set(ids)
+            let selectedAccounts = accounts.filter { selected.contains($0.id) }
+            bookedTotal = Self.sumBooked(selectedAccounts, ids: selected, currency: currency)
             // Core can advance an old bank balance by subsequent bookings, or remove future
             // bookings from a derived balance. Only correct a same-day, bank-dated balance.
-            entries = accounts.compactMap { account -> Entry? in
-                guard selected.contains(account.id), account.currency == currency,
+            entries = selectedAccounts.compactMap { account -> Entry? in
+                guard account.currency == currency,
                       account.kind == .creditCard, !account.isArchived, !account.balanceDerived,
                       account.balanceDate == date,
                       let used = account.usedCreditForDisplay(enabled: true) else { return nil }
@@ -35,11 +38,25 @@ enum UsedCreditDisplay {
             }.sorted { $0.id < $1.id }
         }
 
+        private static func sumBooked(_ accounts: [Account], ids: Set<Int64>, currency: String) -> Int64? {
+            guard accounts.count == ids.count, Set(accounts.map(\.id)) == ids else { return nil }
+            var total: Int64 = 0
+            for account in accounts {
+                // These accounts need a different valuation, not a balance-history substitution.
+                guard account.currency == currency, account.kind != .brokerage, account.kind != .loan else { return nil }
+                let (next, overflow) = total.addingReportingOverflow(account.balanceCents)
+                guard !overflow else { return nil }
+                total = next
+            }
+            return total
+        }
+
         func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Bool) -> [DailyBalance] {
-            guard enabled, self == current, let last = points.last, last.date == date else { return points }
-            // In a one-account history, the Core contribution is directly observable.
-            if ids.count == 1, let entry = entries.first, entry.booked != last.balanceCents { return points }
-            var cents = last.balanceCents
+            // The account list and history are separate Core reads. Only project a complete UI
+            // booked total that agrees with today's Core point, including for several accounts.
+            guard enabled, self == current, let last = points.last, last.date == date,
+                  let bookedTotal, bookedTotal == last.balanceCents else { return points }
+            var cents = bookedTotal
             for entry in entries {
                 guard let delta = UsedCreditDisplay.adjustment(used: entry.used, booked: entry.booked) else { continue }
                 let (next, overflow) = cents.addingReportingOverflow(delta)

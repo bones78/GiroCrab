@@ -67,15 +67,13 @@ extension StreamHeaderCard {
 
     private var bandCreditLine: Text? {
         #if os(macOS)
-        guard let creditPlacement else { return nil }
-        return visaUsedCredit != nil || creditPlacement == .trailing ? creditLine : nil
+        return creditPlacement == .trailing ? creditLine : nil
         #else
         return creditLine
         #endif
     }
 
     private var belowBandCreditLine: Text? {
-        if visaUsedCredit != nil { return nil }
         #if os(macOS)
         return creditPlacement == .belowBalance ? creditLine : nil
         #else
@@ -112,8 +110,8 @@ extension StreamHeaderCard {
                 }
                 if let cardIdentity { accountIdentityLine(cardIdentity) }
                 if let credit {
-                    credit.sensitive(.amounts)
-                        .monospacedDigit()
+                    credit.appFont(visaUsedCredit != nil ? .title2 : .caption, weight: .regular, monospacedDigit: true)
+                        .sensitive(.amounts)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if !others.values.isEmpty {

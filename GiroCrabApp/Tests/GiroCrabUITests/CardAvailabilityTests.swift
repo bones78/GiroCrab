@@ -116,19 +116,39 @@ final class CardAvailabilityTests: XCTestCase {
         model.publishHistory(newPoints, accounts: updated.ids, from: nil, to: nil, credit: updatedCredit)
         XCTAssertEqual(model.displayHistory(showUsedCredit: true).last?.balanceCents, -85_000)
 
+        typealias Snapshot = UsedCreditDisplay.HistorySnapshot
+        var checking = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.currency == "EUR" })
+        checking.balanceCents = 200_000
+        let groupIDs = [card.id, checking.id]
+        let captured = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        let groupPoints = [DailyBalance(date: today, balanceCents: 120_000)]
+        XCTAssertEqual(captured.display(groupPoints, current: captured, enabled: true).last?.balanceCents, 115_000)
+        // The Core can see a newer booking before the new account list arrives.
+        let newerGroupPoints = [DailyBalance(date: today, balanceCents: 110_000)]
+        XCTAssertEqual(captured.display(newerGroupPoints, current: captured, enabled: true).last?.balanceCents, 110_000)
+        checking.balanceCents += 10_000
+        let changedTotal = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        XCTAssertEqual(captured.display(groupPoints, current: changedTotal, enabled: true).last?.balanceCents, 120_000)
+        let incomplete = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card])
+        XCTAssertEqual(incomplete.display(groupPoints, current: incomplete, enabled: true).last?.balanceCents, 120_000)
+        checking.currency = "USD"
+        let foreign = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        XCTAssertEqual(foreign.display(groupPoints, current: foreign, enabled: true).last?.balanceCents, 120_000)
+
         // Same user-group selection but different membership: the old series cannot be corrected
         // using the new composition. Old/derived bank balances also have no known contribution.
-        typealias Snapshot = UsedCreditDisplay.HistorySnapshot
-        let sum = Snapshot(ids: [card.id, 999], currency: "EUR", date: today, accounts: [card])
-        let changed = Snapshot(ids: [card.id, 998], currency: "EUR", date: today, accounts: [card])
-        XCTAssertEqual(sum.display(newPoints, current: changed, enabled: true).last?.balanceCents, -80_000)
+        checking.currency = "EUR"
+        checking.balanceCents = 200_000
+        let sum = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        let changed = Snapshot(ids: [card.id], currency: "EUR", date: today, accounts: [card])
+        XCTAssertEqual(sum.display(groupPoints, current: changed, enabled: true).last?.balanceCents, 120_000)
         card.balanceDate = yesterday
-        let stale = Snapshot(ids: [card.id, 999], currency: "EUR", date: today, accounts: [card])
-        XCTAssertEqual(stale.display(newPoints, current: stale, enabled: true).last?.balanceCents, -80_000)
+        let stale = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        XCTAssertEqual(stale.display(groupPoints, current: stale, enabled: true).last?.balanceCents, 120_000)
         card.balanceDate = today
         card.balanceDerived = true
-        let derived = Snapshot(ids: [card.id, 999], currency: "EUR", date: today, accounts: [card])
-        XCTAssertEqual(derived.display(newPoints, current: derived, enabled: true).last?.balanceCents, -80_000)
+        let derived = Snapshot(ids: groupIDs, currency: "EUR", date: today, accounts: [card, checking])
+        XCTAssertEqual(derived.display(groupPoints, current: derived, enabled: true).last?.balanceCents, 120_000)
     }
 
     func testUsedCreditRequiresAnIssuerAmountAndLimit() {
