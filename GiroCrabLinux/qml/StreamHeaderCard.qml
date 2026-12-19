@@ -34,11 +34,12 @@ Card {
         return Number.isSafeInteger(used) ? used : null
     }
     readonly property var visaUsed: visaUsedCredit(account)
+    readonly property bool usesVisaHeader: !selectedItem && !!AppModel.headerBalance && visaUsed !== null
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }
         : isOfflineLoan && AppModel.headerBalance && !AppModel.headerTotalSplit
         ? { label: qsTr("Restschuld"), cents: -account.balance_cents }
-        : AppModel.headerBalance && visaUsed !== null
+        : usesVisaHeader
         ? { label: qsTr("Verbraucht"), cents: visaUsed }
         : AppModel.headerBalance
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
@@ -180,23 +181,25 @@ Card {
                 Text {
                     Layout.alignment: Qt.AlignRight
                     text: card.balance ? Fmt.money(card.balance.cents) : ""
+                    Accessible.name: AppModel.masking(card.usesVisaHeader ? card.balance.label + ": " + text : text, AppModel.redactAmounts)
                     font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                     color: card.account && card.account.kind === "Loan" ? HeaderBand.loan : HeaderBand.text
                     Sensitive { amounts: true }
                 }
-                Text { visible: !card.compact || (!card.selectedItem && card.visaUsed !== null); Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+                Text { visible: !card.compact && !card.usesVisaHeader; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
                 // BalanceHeaderView.swift: the credit line the issuer reports (#1143, #2626)
                 Text {
-                    readonly property string line: card.compact || card.selectedItem ? "" : card.creditLine(card.account)
+                    readonly property string line: (card.compact && !card.usesVisaHeader) || card.selectedItem ? "" : card.creditLine(card.account)
                     visible: line !== ""
                     Layout.alignment: Qt.AlignRight
                     text: line
+                    Accessible.name: AppModel.masking(text, AppModel.redactAmounts)
                     readonly property bool visa: !!card.account && card.account.connector === "AmazonVisa"
                     Layout.maximumWidth: visa ? Math.max(100, card.width * 0.55) : implicitWidth
                     horizontalAlignment: Text.AlignRight
                     wrapMode: visa ? Text.WordWrap : Text.NoWrap
                     font.pixelSize: visa ? Theme.title2 : Theme.caption
-                    font.weight: visa ? Font.DemiBold : Font.Normal
+                    font.weight: Font.Normal
                     font.features: { "tnum": 1 }; color: visa ? HeaderBand.text : HeaderBand.secondary
                     Sensitive { amounts: true }
                 }

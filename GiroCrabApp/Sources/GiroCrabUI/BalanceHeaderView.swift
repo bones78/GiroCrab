@@ -318,7 +318,7 @@ struct StreamHeaderCard: View {
             }
             .sensitive(.amounts)
             .appFont(a.connector == .amazonVisa ? .title2 : .caption,
-                     weight: a.connector == .amazonVisa ? .semibold : nil, monospacedDigit: true)
+                     weight: a.connector == .amazonVisa ? .regular : nil, monospacedDigit: true)
             .foregroundStyle(a.connector == .amazonVisa ? AnyShapeStyle(Theme.text) : AnyShapeStyle(BandText.secondary))
             .lineLimit(stacked || a.connector == .amazonVisa ? nil : 1)
             .multilineTextAlignment(stacked ? .leading : .trailing)
@@ -329,7 +329,8 @@ struct StreamHeaderCard: View {
     #if os(macOS)
     @ViewBuilder
     private func cardAvailability(at position: CardAvailabilityPlacement) -> some View {
-        if showCardAvailability && cardPlacement == position {
+        // A Visa used-credit header already includes the availability directly below.
+        if visaUsedCredit == nil && showCardAvailability && cardPlacement == position {
             cardAvailabilityLine(stacked: false, markEstimate: true)
                 .minimumScaleFactor(account?.connector == .amazonVisa ? 1 : 0.75)
         }
@@ -351,7 +352,9 @@ struct StreamHeaderCard: View {
 
     private func balanceSummary(_ hb: (label: String, cents: Int64), stacked: Bool) -> some View {
         VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
-            Text(Money.format(hb.cents, currency: model.balanceCurrency))
+            let amount = Money.format(hb.cents, currency: model.balanceCurrency)
+            Text(amount)
+                .accessibilityLabel(Text(verbatim: visaUsedCredit != nil ? "\(hb.label): \(amount)" : amount))
                 .sensitive(.amounts)
                 .appFont(compactHeader ? .subheadline : .largeTitle, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(account?.kind == .loan ? Theme.loan : Theme.text)
@@ -359,7 +362,10 @@ struct StreamHeaderCard: View {
                 .minimumScaleFactor(stacked ? 1 : 0.6)
                 .fixedSize(horizontal: false, vertical: stacked)
                 .help(availableHelp)
-            if !compactHeader || visaUsedCredit != nil {
+            if visaUsedCredit != nil {
+                // Keep both bank figures together, with no separate balance label.
+                cardAvailabilityLine(stacked: stacked, markEstimate: false)
+            } else if !compactHeader {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
                     .help(availableHelp)
             }
@@ -369,7 +375,9 @@ struct StreamHeaderCard: View {
                     OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: stacked)
                 }
                 #if os(iOS)
-                cardAvailabilityLine(stacked: stacked, markEstimate: false)
+                if visaUsedCredit == nil {
+                    cardAvailabilityLine(stacked: stacked, markEstimate: false)
+                }
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
                         .sensitive()

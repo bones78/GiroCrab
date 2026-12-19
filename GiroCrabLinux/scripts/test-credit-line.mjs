@@ -65,3 +65,36 @@ test("used credit requires both reported values and belongs only to Amazon Visa"
     assert.equal(ctx.visaUsedCredit(card({...visa, available_credit_cents: -500})), 500500);
     assert.equal(ctx.visaUsedCredit(card({...visa, credit_limit_cents: Number.MAX_SAFE_INTEGER, available_credit_cents: -1})), null);
 });
+
+// Evaluate the real header visibility bindings, without launching Qt or opening a vault.
+function headerLayout(a, compact, selectedItem = null) {
+    const used = ctx.visaUsedCredit(a);
+    const visaBinding = source.match(/readonly property bool usesVisaHeader: ([^\n]+)/)[1];
+    const labelBinding = source.match(/Text \{ visible: ([^;]+); Layout\.alignment: Qt\.AlignRight; text: card\.balance \? card\.balance\.label/)[1];
+    const lineBinding = source.match(/readonly property string line: ([^\n]+)/)[1];
+    const usesVisaHeader = vm.runInNewContext(visaBinding, {
+        selectedItem, visaUsed: used, AppModel: { headerBalance: { cents: a.balance_cents } }
+    });
+    const card = { compact, selectedItem, usesVisaHeader, account: a, creditLine: ctx.creditLine };
+    return {
+        label: vm.runInNewContext(labelBinding, { card }),
+        available: vm.runInNewContext(lineBinding, { card })
+    };
+}
+
+test("Visa header has only the used amount and availability, even in compact mode", () => {
+    const a = card({connector: "AmazonVisa", credit_limit_cents: 500000, available_credit_cents: 470000});
+    for (const compact of [false, true]) {
+        assert.deepEqual(headerLayout(a, compact), {
+            label: false, available: "Verfügbar 470000 EUR von 500000 EUR"
+        });
+    }
+});
+
+test("normal headers keep the balance label and existing compact behavior", () => {
+    const a = card({connector: "AmericanExpress", credit_limit_cents: 500000, available_credit_cents: 470000});
+    assert.deepEqual(headerLayout(a, false), {label: true, available: "Verfügbar 470000 EUR von 500000 EUR"});
+    assert.deepEqual(headerLayout(a, true), {label: false, available: ""});
+    const missing = {...a, connector: "AmazonVisa", available_credit_cents: null};
+    assert.deepEqual(headerLayout(missing, false), {label: true, available: "Verfügbar 488000 EUR von 500000 EUR"});
+});
