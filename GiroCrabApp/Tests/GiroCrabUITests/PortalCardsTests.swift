@@ -36,6 +36,17 @@ final class PortalCardsTests: XCTestCase {
         b.teardown()
     }
 
+    func testVisaCoverageOnlyUsesBookingListResponses() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        let base = "https://kunden.openbankpay.com/api/cards/"
+        b.captured(#"{"currentBalance":0}"#, url: base + "balance")
+        b.captured(tx, url: base + "transactions")
+        b.captured(#"{"statements":[]}"#, url: base + "statements")
+        XCTAssertEqual(b.visaBookingBodies, [tx])
+        XCTAssertFalse(b.visaCaptureTruncated)
+        b.teardown()
+    }
+
     func testOnlyTheBookingListNamesACard() {
         XCTAssertTrue(PortalBrowser.isBookingList(url + "?limit=1000&status=posted"))
         XCTAssertFalse(PortalBrowser.isBookingList("https://global.americanexpress.com/api/servicing/v1/financials/transaction_summary"))

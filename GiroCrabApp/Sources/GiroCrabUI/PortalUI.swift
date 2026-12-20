@@ -76,11 +76,22 @@ extension AppModel {
     /// Returns true when transactions were recognised (even if all were already known).
     @discardableResult
     func importPortalCapture(_ c: BankConnection, bodies: [String], cardKeys: [String] = [], cards: [PortalCard] = [],
-                             domRowsJSON: String) -> Bool {
+                             domRowsJSON: String, completedVisaRequest: String? = nil) -> Bool {
         guard let vault else { return false }
         do {
             let s = try vault.importPortalCaptureCards(connectionId: c.id, jsonBodies: bodies, cardKeys: cardKeys,
                                                        cards: cards, domRowsJson: domRowsJSON)
+            if let request = completedVisaRequest, c.connector == .amazonVisa,
+               s.accountsUpdated == 1, s.warnings.isEmpty, s.transactionsSkippedArchived == 0,
+               s.newAccounts.isEmpty {
+                // Storage has succeeded; never clear a request replaced during this fetch.
+                do {
+                    try vault.finishAmazonVisaPortalHistory(connectionId: c.id, request: request)
+                } catch {
+                    // The bookings are already stored; the request stays for a later sync.
+                    AppModel.debugLog("portal: history request not cleared")
+                }
+            }
             toast = String(localized: "\(c.displayName): \(s.transactionsImported) neue Buchungen, \(s.transactionsCategorized) kategorisiert")
                 + Self.skippedArchivedNote(s)
             reloadAll()
@@ -127,6 +138,14 @@ extension AppModel {
     func previewPortalCapture(_ c: BankConnection, bodies: [String], domRowsJSON: String) async -> Int {
         let id = c.id
         return Int((try? await vaultOffMain { try $0.previewPortalCapture(connectionId: id, jsonBodies: bodies, domRowsJson: domRowsJSON) }) ?? 0)
+    }
+
+    func visaPortalHistory(_ id: Int64) async -> VisaPortalHistory? {
+        try? await vaultOffMain { try $0.amazonVisaPortalHistory(connectionId: id) }
+    }
+
+    func visaPortalCoverage(_ target: VisaPortalHistory, bodies: [String]) async -> VisaPortalCoverage? {
+        try? await vaultOffMain { try $0.amazonVisaPortalHistoryCoverage(target: target, bodies: bodies) }
     }
 
     /// Pending charges the portal no longer lists as open whose posting was not found yet (#629).
@@ -536,6 +555,9 @@ final class PortalBrowser {
     private(set) var bodies: [String] = []
     /// Card of each body (`cardKey`, "" = unknown), parallel to `bodies`.
     private(set) var bodyCards: [String] = []
+    /// Visa: only genuine transaction-list responses are evidence of the paging order.
+    private(set) var visaBookingBodies: [String] = []
+    private(set) var visaCaptureTruncated = false
     /// Labels of the card keys seen so far (Amex card switcher, #243).
     private(set) var cards: [PortalCard] = []
     /// The card the portal is being switched to, and the card shown before the switch.
@@ -700,7 +722,14 @@ final class PortalBrowser {
         bodies.append(body)
         bodyCards.append(key)
         // room for a long history paged in with "mehr anzeigen" (≈20 bookings per page)
+        if domains.kind == .amazonVisa, Self.isBookingList(url), !visaCaptureTruncated {
+            visaBookingBodies.append(body)
+        }
         if bodies.count > 300 {
+            if domains.kind == .amazonVisa {
+                visaCaptureTruncated = true
+                visaBookingBodies.removeAll()
+            }
             bodies.removeFirst(bodies.count - 300)
             bodyCards.removeFirst(bodyCards.count - 300)
         }
@@ -1352,13 +1381,17 @@ final class PortalBrowser {
 
     struct Pager: Decodable {
         var more = false, older = false
+        /// A failed DOM probe is not evidence that the paging buttons have disappeared.
+        var readable = false
+        enum CodingKeys: String, CodingKey { case more, older, labels }
         /// Visible button labels (digits masked) – UI texts only, for the debug log.
         var labels: [String] = []
     }
 
     func pager(clickMore: Bool) async -> Pager {
         guard let s = try? await webView.evaluateJavaScript(Self.pagerScript(clickMore: clickMore)) as? String,
-              let p = try? JSONDecoder().decode(Pager.self, from: Data(s.utf8)) else { return Pager() }
+              var p = try? JSONDecoder().decode(Pager.self, from: Data(s.utf8)) else { return Pager() }
+        p.readable = true
         return p
     }
 
@@ -1408,6 +1441,10 @@ struct PortalWebSheet: View {
     @State private var importedCount = 0
     /// The portal offers older history ("Umsätze anzeigen" + SMS code).
     @State private var olderOffered = false
+    @State private var visaVaultPin: VaultPin?
+    @State private var visaHistory: VisaPortalHistory?
+    @State private var visaHistoryComplete = false
+    @State private var visaCompletePages: [String]?
     /// The user browses older billing periods (#629): no automatic import, the blue button
     /// imports everything recognised and closes. Bookings are only stored on closing.
     @State private var browsingHistory = false
@@ -1569,6 +1606,10 @@ struct PortalWebSheet: View {
             }
         }
         .task {
+            if connection.connector == .amazonVisa {
+                visaVaultPin = model.pinVault()
+                visaHistory = await model.visaPortalHistory(connection.id)
+            }
             // Billing-period portals: the first sync of a connection offers the older periods.
             if connection.connector.portalHasBillingPeriods && !AppDefaults.store.bool(forKey: historyOfferedKey) {
                 browsingHistory = true
@@ -1613,13 +1654,38 @@ struct PortalWebSheet: View {
                    let list = connection.connector.portalTransactionsURL, let here = browser.currentURL,
                    here.host == list.host {
                     openedTransactions = true
-                    if here.path != list.path { browser.webView.load(URLRequest(url: list)) }
+                    if here.path != list.path {
+                        browser.webView.load(URLRequest(url: list))
+                        if connection.connector == .amazonVisa { continue }
+                    }
                 }
-                // Amazon Visa lists ~20 bookings per page: keep paging until the end.
+                // Visa: stop only after a proven date boundary. If the schema, ordering or
+                // card ownership is unclear, keep the previous full paging behavior.
                 var pager = PortalBrowser.Pager()
-                if connection.connector == .amazonVisa, !away {
-                    pager = await browser.pager(clickMore: !browser.loading)
+                var visaListNeedsOlder = false
+                if connection.connector == .amazonVisa {
+                    visaHistoryComplete = false
+                    visaCompletePages = nil
+                    guard !away, !browser.loading,
+                          browser.currentURL?.path == connection.connector.portalTransactionsURL?.path else { continue }
+                    let pages = browser.visaBookingBodies
+                    let coverage = if let target = visaHistory, !browser.visaCaptureTruncated,
+                                      browser.cardKeys.count <= 1 {
+                        await model.visaPortalCoverage(target, bodies: pages)
+                    } else { nil as VisaPortalCoverage? }
+                    guard !Task.isCancelled, pages == browser.visaBookingBodies, !browser.loading,
+                          browser.currentURL?.path == connection.connector.portalTransactionsURL?.path,
+                          visaVaultPin.map({ model.isCurrent($0) }) == true else { continue }
+                    let reached = coverage?.reached == true
+                    pager = await browser.pager(clickMore: !reached)
+                    guard pager.readable, !Task.isCancelled,
+                          pages == browser.visaBookingBodies || pager.more else { continue }
                     olderOffered = pager.older
+                    // The button may still be visible when enough pages were loaded.
+                    visaHistoryComplete = reached || (!pager.more && !pager.older && coverage?.exhausted == true)
+                    visaCompletePages = visaHistoryComplete ? pages : nil
+                    visaListNeedsOlder = coverage?.exhausted == true
+                    if reached { pager.more = false }
                     if pager.more { lastChange = Date() }
                     if !pager.more, n > 0, !loggedLabels {
                         loggedLabels = true
@@ -1640,7 +1706,10 @@ struct PortalWebSheet: View {
                                      quietFor: Date().timeIntervalSince(lastChange)) {
                     if await openNextCard() { lastChange = Date(); continue }
                 }
-                if !browsingHistory, n > importedCount, !away, !pager.more, Date().timeIntervalSince(lastChange) > 4 {
+                let completeVisa = connection.connector == .amazonVisa && visaHistoryComplete
+                    && importedCount > 0 && !statementsLoadedByHand
+                if !browsingHistory, n > importedCount || completeVisa, !away, !pager.more,
+                   Date().timeIntervalSince(lastChange) > 4 {
                     // The automatic import closes the sheet, so it never runs while stored pending
                     // charges are no longer listed: they are matched (or discarded) via the button.
                     let unlisted = await model.portalOpenHolds(connection, bodies: browser.bodies)
@@ -1652,7 +1721,11 @@ struct PortalWebSheet: View {
                     // First sync with older history on offer: store what is there, but keep
                     // the sheet open so the user can unlock the rest (SMS code).
                     let firstSync = importedCount == 0 && !AppDefaults.store.bool(forKey: historyOfferedKey)
-                    let keepOpen = pager.older && firstSync || statementsLoadedByHand
+                    // An explicit longer request must offer the SMS unlock on later syncs too.
+                    let visaNeedsOlder = connection.connector == .amazonVisa && !visaHistoryComplete
+                        && (visaHistory?.request != nil || visaHistory?.since != nil && visaListNeedsOlder)
+                    let keepOpen = pager.older && (firstSync && !visaHistoryComplete || visaNeedsOlder)
+                        || statementsLoadedByHand
                     if await attempt(closing: !keepOpen) {
                         if !keepOpen && openHolds.isEmpty { return }
                         importedCount = n
@@ -1685,8 +1758,14 @@ struct PortalWebSheet: View {
         busy = true
         defer { busy = false }
         let rows = await browser.domRowsJSON()
+        guard !Task.isCancelled,
+              connection.connector != .amazonVisa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
+        let completedRequest = visaHistoryComplete && !browser.loading && !browser.visaCaptureTruncated
+            && browser.cardKeys.count <= 1 && visaCompletePages == browser.visaBookingBodies
+            && browser.onPortal ? visaHistory?.request : nil
         let ok = model.importPortalCapture(connection, bodies: browser.bodies, cardKeys: browser.bodyCards,
-                                           cards: browser.cards, domRowsJSON: rows)
+                                           cards: browser.cards, domRowsJSON: rows,
+                                           completedVisaRequest: completedRequest)
         guard ok else { return false }
         importedCount = max(importedCount, recognized)
         holdsToCheck = 0
