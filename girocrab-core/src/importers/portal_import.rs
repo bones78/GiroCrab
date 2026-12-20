@@ -2356,6 +2356,8 @@ pub struct VisaPortalHistory {
 pub struct VisaPortalCoverage {
     pub reached: bool,
     pub exhausted: bool,
+    /// Structural reason only, without dates, IDs or booking contents (test diagnostics).
+    pub reason: String,
 }
 
 /// Only the known Open Bank list shape can prove that another page is redundant.
@@ -2363,35 +2365,50 @@ pub struct VisaPortalCoverage {
 fn visa_page_coverage(
     bodies: &[String],
     since: Option<&str>,
-) -> Option<(VisaPortalCoverage, Vec<String>)> {
+) -> Result<(VisaPortalCoverage, Vec<String>), &'static str> {
     let mut previous_oldest = None::<String>;
     let mut seen = HashMap::<String, String>::new();
     let mut pages = 0;
     let mut ordered = true;
-    let mut coverage = VisaPortalCoverage::default();
+    let mut pending_advertised = false;
+    let mut pending_seen = false;
+    let mut pending_unknown = false;
+    let mut coverage = VisaPortalCoverage {
+        reason: "no-booking-pages".into(),
+        ..Default::default()
+    };
     for (i, body) in bodies.iter().enumerate() {
-        let v: Value = serde_json::from_str(body).ok()?;
+        let v: Value = serde_json::from_str(body).map_err(|_| "invalid-json")?;
         match v.get("hasMultipleCards").and_then(Value::as_bool) {
             Some(false) => {}
             None if i > 0 && v.get("hasMultipleCards").is_none() => {}
-            _ => return None,
+            Some(true) => return Err("multiple-cards"),
+            _ => return Err("card-flag-unknown"),
         }
-        let metadata = v.get("metadata")?.as_object()?;
-        // Do not skip pages when the bank may still have open authorizations.
-        ordered &= metadata.get("hasPendingRecords").and_then(Value::as_bool) == Some(false);
+        let metadata = v
+            .get("metadata")
+            .and_then(Value::as_object)
+            .ok_or("metadata-unknown")?;
+        let pending_flag = metadata.get("hasPendingRecords").and_then(Value::as_bool);
+        pending_advertised |= pending_flag == Some(true);
+        pending_unknown |= pending_flag.is_none();
         coverage.exhausted = match metadata.get("nextCursor") {
             None | Some(Value::Null) => true,
             Some(Value::String(cursor)) => cursor.is_empty(),
             _ => false,
         };
-        let rows = v.get("elements")?.as_array()?;
+        let rows = v
+            .get("elements")
+            .and_then(Value::as_array)
+            .ok_or("elements-unknown")?;
         let mut older_page = !rows.is_empty();
         let mut oldest = None::<String>;
+        let mut pending_on_page = false;
         for row in rows {
-            let obj = row.as_object()?;
-            let parsed = parse_tx_object(obj, ConnectorKind::AmazonVisa)?;
-            ordered &= !item_is_pending(obj, &parsed, ConnectorKind::AmazonVisa);
-            let id = format!("id:{}", parsed.id?);
+            let obj = row.as_object().ok_or("row-unknown")?;
+            let parsed = parse_tx_object(obj, ConnectorKind::AmazonVisa).ok_or("row-unreadable")?;
+            pending_on_page |= item_is_pending(obj, &parsed, ConnectorKind::AmazonVisa);
+            let id = format!("id:{}", parsed.id.ok_or("row-id-missing")?);
             if let Some(date) = seen.get(&id) {
                 // A page can repeat the last entries of an earlier one.
                 ordered &= date == &parsed.date;
@@ -2411,9 +2428,33 @@ fn visa_page_coverage(
         } else {
             older_page = false; // a repeated/empty page is not proof of progress
         }
-        coverage.reached = ordered && pages >= 2 && older_page;
+        pending_seen |= pending_on_page;
+        // An early page with captured authorizations does not invalidate later,
+        // ordered pages. Stop only on an entirely older, authorization-free page,
+        // and never if the portal announced pending rows we have not seen.
+        let reason = if !ordered {
+            "date-order"
+        } else if since.is_none() {
+            "no-cutoff"
+        } else if pending_unknown {
+            "pending-flag-unknown"
+        } else if pending_advertised && !pending_seen {
+            "pending-not-seen"
+        } else if pending_flag != Some(false) {
+            "pending-flag"
+        } else if pending_on_page {
+            "pending-row"
+        } else if pages < 2 {
+            "too-few-pages"
+        } else if !older_page {
+            "boundary-not-reached"
+        } else {
+            "reached"
+        };
+        coverage.reached = reason == "reached";
+        coverage.reason = reason.into();
     }
-    Some((coverage, seen.into_keys().collect()))
+    Ok((coverage, seen.into_keys().collect()))
 }
 
 #[uniffi::export]
@@ -2495,10 +2536,19 @@ impl Vault {
         bodies: Vec<String>,
     ) -> Result<VisaPortalCoverage, CoreError> {
         if !target.single_account {
-            return Ok(VisaPortalCoverage::default());
+            return Ok(VisaPortalCoverage {
+                reason: "account-ambiguous".into(),
+                ..Default::default()
+            });
         }
-        let Some((mut coverage, ids)) = visa_page_coverage(&bodies, target.since.as_deref()) else {
-            return Ok(VisaPortalCoverage::default());
+        let (mut coverage, ids) = match visa_page_coverage(&bodies, target.since.as_deref()) {
+            Ok(result) => result,
+            Err(reason) => {
+                return Ok(VisaPortalCoverage {
+                    reason: reason.into(),
+                    ..Default::default()
+                });
+            }
         };
         if coverage.reached
             && let Some(account) = target.known_account
@@ -2514,6 +2564,9 @@ impl Vault {
                     coverage.reached = true;
                     break;
                 }
+            }
+            if !coverage.reached {
+                coverage.reason = "card-not-confirmed".into();
             }
         }
         Ok(coverage)
@@ -3292,9 +3345,22 @@ mod tests {
                 .reached
         );
         let multi = older.replace(r#""hasMultipleCards":false"#, r#""hasMultipleCards":true"#);
-        assert!(visa_page_coverage(&[newest.clone(), multi], since).is_none());
+        assert!(visa_page_coverage(&[newest.clone(), multi], since).is_err());
         let invalid = older.replace("2026-12-07", "invalid-date");
-        assert!(visa_page_coverage(&[newest.clone(), invalid], since).is_none());
+        assert!(visa_page_coverage(&[newest.clone(), invalid], since).is_err());
+        let with_hold = newest
+            .replacen("LIQUIDATED", "AUTHORIZED", 1)
+            .replace(r#""hasPendingRecords":false"#, r#""hasPendingRecords":true"#);
+        let past_hold = vec![with_hold.clone(), older.clone()];
+        assert!(visa_page_coverage(&past_hold, since).unwrap().0.reached);
+        let still_pending =
+            older.replace(r#""hasPendingRecords":false"#, r#""hasPendingRecords":true"#);
+        let still_pending = vec![with_hold, still_pending];
+        assert!(!visa_page_coverage(&still_pending, since).unwrap().0.reached);
+        let not_seen =
+            newest.replace(r#""hasPendingRecords":false"#, r#""hasPendingRecords":true"#);
+        let not_seen = vec![not_seen, older];
+        assert!(!visa_page_coverage(&not_seen, since).unwrap().0.reached);
         let last = page(&["2026-12-08"], None);
         let (coverage, _) = visa_page_coverage(&[newest, last], since).unwrap();
         assert!(coverage.reached && coverage.exhausted);

@@ -1607,6 +1607,9 @@ struct PortalWebSheet: View {
         }
         .task {
             if connection.connector == .amazonVisa {
+                if AppVariant.isTest {
+                    AppDefaults.store.set("started", forKey: "test.visa.historyCoverage")
+                }
                 visaVaultPin = model.pinVault()
                 visaHistory = await model.visaPortalHistory(connection.id)
             }
@@ -1686,6 +1689,15 @@ struct PortalWebSheet: View {
                     visaCompletePages = visaHistoryComplete ? pages : nil
                     visaListNeedsOlder = coverage?.exhausted == true
                     if reached { pager.more = false }
+                    if AppVariant.isTest {
+                        // Test-copy diagnostics only: no payloads, dates, card keys or IDs.
+                        let reason = if browser.visaCaptureTruncated { "capture-truncated" }
+                        else if browser.cardKeys.count > 1 { "multiple-card-keys" }
+                        else if visaHistory == nil { "no-history-target" }
+                        else { coverage?.reason ?? "coverage-unavailable" }
+                        let status = "reason=\(reason) pages=\(pages.count) recognized=\(n) cutoff=\(visaHistory?.since != nil) reached=\(reached) more=\(pager.more) older=\(pager.older) exhausted=\(coverage?.exhausted == true)"
+                        AppDefaults.store.set(status, forKey: "test.visa.historyCoverage")
+                    }
                     if pager.more { lastChange = Date() }
                     if !pager.more, n > 0, !loggedLabels {
                         loggedLabels = true
