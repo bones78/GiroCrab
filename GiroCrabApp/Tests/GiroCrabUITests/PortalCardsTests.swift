@@ -47,6 +47,46 @@ final class PortalCardsTests: XCTestCase {
         b.teardown()
     }
 
+    func testVisaHistoryInspectionReportsOnlyAllowlistedStructure() {
+        let body = #"{"elements":[{"id":"DEMO-ID","bookingDate":"2025-01-03","amount":42.55,"description":"DEMO-MERCHANT","transactionStatusCode":"LIQUIDATED"},{"id":"DEMO-HOLD","date":"2025-01-04","transactionStatusCode":"AUTHORIZED"}],"pagination":{"nextCursor":"DEMO-CURSOR","anotherPrivateKey":"DEMO-VALUE"},"DEMO-UNKNOWN-KEY":"DEMO-SECRET"}"#
+        let shape = PortalBrowser.VisaHistoryInspection.shape(body)
+        XCTAssertFalse(shape.metadataKnown)
+        XCTAssertTrue(shape.summary.contains("metadata=missing"))
+        XCTAssertTrue(shape.summary.contains("elements:array(2)"))
+        XCTAssertTrue(shape.summary.contains("elements.rows=2 objects=2 ids=2 dates=2 posted=1 pending=1 otherStatus=0"))
+        XCTAssertTrue(shape.summary.contains("pagination.fields=[nextCursor:string]"))
+        XCTAssertFalse(shape.summary.contains("DEMO-"))
+        XCTAssertFalse(shape.summary.contains("2025-01"))
+        XCTAssertFalse(shape.summary.contains("42.55"))
+        XCTAssertFalse(shape.summary.contains("anotherPrivateKey"))
+    }
+
+    func testVisaHistoryInspectionSamplesOnlyFirstUnknownAndTwoFollowingPages() {
+        let normal = #"{"metadata":{"hasPendingRecords":false,"nextCursor":"demo"},"elements":[]}"#
+        let unexpected = #"{"elements":[]}"#
+        var inspection = PortalBrowser.VisaHistoryInspection()
+        XCTAssertFalse(inspection.record(normal, page: 17))
+        XCTAssertNil(inspection.firstUnexpectedPage)
+        XCTAssertFalse(inspection.shouldPause(after: 17))
+        XCTAssertTrue(inspection.record(unexpected, page: 18))
+        XCTAssertEqual(inspection.firstUnexpectedPage, 18)
+        XCTAssertFalse(inspection.shouldPause(after: 18))
+        XCTAssertTrue(inspection.record(normal, page: 19))
+        XCTAssertFalse(inspection.shouldPause(after: 19))
+        XCTAssertTrue(inspection.record(unexpected, page: 20))
+        XCTAssertTrue(inspection.shouldPause(after: 20))
+        XCTAssertFalse(inspection.record(unexpected, page: 21))
+        XCTAssertTrue(inspection.report.contains("firstUnexpectedPage=18 samples=3"))
+        XCTAssertFalse(inspection.report.contains("page=21"))
+    }
+
+    func testVisaHistoryInspectionBoundsLargeResponses() {
+        let oversized = String(repeating: "x", count: 256_001)
+        let shape = PortalBrowser.VisaHistoryInspection.shape(oversized)
+        XCTAssertFalse(shape.metadataKnown)
+        XCTAssertEqual(shape.summary, "root=oversize")
+    }
+
     func testOnlyTheBookingListNamesACard() {
         XCTAssertTrue(PortalBrowser.isBookingList(url + "?limit=1000&status=posted"))
         XCTAssertFalse(PortalBrowser.isBookingList("https://global.americanexpress.com/api/servicing/v1/financials/transaction_summary"))

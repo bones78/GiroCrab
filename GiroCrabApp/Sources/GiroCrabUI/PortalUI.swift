@@ -558,6 +558,7 @@ final class PortalBrowser {
     /// Visa: only genuine transaction-list responses are evidence of the paging order.
     private(set) var visaBookingBodies: [String] = []
     private(set) var visaCaptureTruncated = false
+    @ObservationIgnored private(set) var visaHistoryInspection = VisaHistoryInspection()
     /// Labels of the card keys seen so far (Amex card switcher, #243).
     private(set) var cards: [PortalCard] = []
     /// The card the portal is being switched to, and the card shown before the switch.
@@ -698,6 +699,109 @@ final class PortalBrowser {
     /// memory only, for the statement download while the session is open.
     @ObservationIgnored private(set) var statementList: (body: String, url: String, token: String)?
 
+    /// Opt-in, test-copy only: characterize the first unexpected JSON response
+    /// and at most two following responses. No arbitrary keys or values go to
+    /// preferences; the existing secure capture stays in memory.
+    struct VisaHistoryInspection {
+        private(set) var firstUnexpectedPage: Int?
+        private var samples: [String] = []
+
+        struct Shape {
+            let metadataKnown: Bool
+            let summary: String
+        }
+
+        static func shape(_ body: String) -> Shape {
+            // The test probe runs on the main actor. Never parse an unbounded
+            // portal response merely to produce a diagnostic.
+            guard body.utf8.count <= 256_000 else {
+                return Shape(metadataKnown: false, summary: "root=oversize")
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: Data(body.utf8), options: [.fragmentsAllowed]) else {
+                return Shape(metadataKnown: false, summary: "root=invalid")
+            }
+            let listKeys = ["elements", "transactions", "items", "records", "content", "data", "result", "results",
+                            "bookings", "movements", "operations", "transactionList", "history"]
+            let wrapperKeys = ["data", "result", "response", "payload", "metadata", "meta", "pagination",
+                               "paging", "page", "pageInfo", "pageable", "pagingInfo", "pageMetadata"]
+            let keys = Set(listKeys + wrapperKeys + ["hasMultipleCards", "hasPendingRecords", "nextCursor",
+                "cursor", "hasMore", "hasNext", "hasNextPage", "next", "nextPageToken", "continuationToken",
+                "total", "totalCount", "totalPages", "totalElements", "pageSize", "pageNumber", "offset", "limit",
+                "first", "last", "isLast", "number", "size", "numberOfElements", "status", "code", "error", "errors"]).sorted()
+            let rowKeys = ["id", "transactionId", "identifier", "date", "dateTime", "bookingDate", "operationDate",
+                           "valueDate", "transactionStatusCode", "status", "amount", "amounts", "description", "merchantDetails"]
+
+            func kind(_ value: Any?) -> String {
+                guard let value else { return "missing" }
+                if value is NSNull { return "null" }
+                if value is [String: Any] { return "object" }
+                if let rows = value as? [Any] { return "array(\(rows.count))" }
+                if value is String { return "string" }
+                if value is NSNumber { return "scalar" }
+                return "other"
+            }
+            func fields(_ object: [String: Any], allowlist: [String]) -> String {
+                let known = allowlist.filter { object[$0] != nil }
+                let types = known.map { "\($0):\(kind(object[$0]))" }.joined(separator: ",")
+                return "[\(types)] extraKeys=\(object.count - known.count)"
+            }
+            func rows(_ list: [Any], name: String) -> String {
+                let objects = list.compactMap { $0 as? [String: Any] }
+                let ids = objects.filter { object in
+                    ["id", "transactionId", "identifier"].contains { object[$0] != nil && !(object[$0] is NSNull) }
+                }.count
+                let dates = objects.filter { object in
+                    ["date", "dateTime", "bookingDate", "operationDate", "valueDate"].contains { object[$0] is String }
+                }.count
+                let posted = objects.filter { ($0["transactionStatusCode"] as? String)?.lowercased() == "liquidated" }.count
+                let pending = objects.filter { object in
+                    guard let code = (object["transactionStatusCode"] as? String)?.lowercased() else { return false }
+                    return ["authorized", "authorised", "autorisiert", "pending", "pdng", "vorgemerkt"].contains(code)
+                }.count
+                let first = objects.first.map { fields($0, allowlist: rowKeys) } ?? "none"
+                return "\(name).rows=\(list.count) objects=\(objects.count) ids=\(ids) dates=\(dates) posted=\(posted) pending=\(pending) otherStatus=\(objects.count - posted - pending) firstRow=\(first)"
+            }
+            guard let root = json as? [String: Any] else {
+                let detail = (json as? [Any]).map { " " + rows($0, name: "root") } ?? ""
+                return Shape(metadataKnown: false, summary: "root=\(kind(json))" + detail)
+            }
+            var parts = ["root=object metadata=\(kind(root["metadata"])) fields=\(fields(root, allowlist: keys))"]
+            for key in listKeys {
+                if let list = root[key] as? [Any] { parts.append(rows(list, name: key)) }
+            }
+            for key in wrapperKeys {
+                guard let wrapper = root[key] as? [String: Any] else { continue }
+                parts.append("\(key).fields=\(fields(wrapper, allowlist: keys))")
+                for listKey in listKeys {
+                    if let list = wrapper[listKey] as? [Any] {
+                        parts.append(rows(list, name: "\(key).\(listKey)"))
+                    }
+                }
+            }
+            return Shape(metadataKnown: root["metadata"] is [String: Any], summary: parts.joined(separator: " "))
+        }
+
+        mutating func record(_ body: String, page: Int) -> Bool {
+            guard samples.count < 3 else { return false }
+            if let first = firstUnexpectedPage, page > first + 2 { return false }
+            let evidence = Self.shape(body)
+            if firstUnexpectedPage == nil {
+                guard !evidence.metadataKnown else { return false }
+                firstUnexpectedPage = page
+            }
+            samples.append("page=\(page) \(evidence.summary)")
+            return true
+        }
+
+        func shouldPause(after page: Int) -> Bool {
+            firstUnexpectedPage.map { page >= $0 + 2 } ?? false
+        }
+
+        var report: String {
+            "firstUnexpectedPage=\(firstUnexpectedPage ?? 0) samples=\(samples.count)\n" + samples.joined(separator: "\n")
+        }
+    }
+
     func captured(_ body: String, url: String, card: String = "") {
         let lower = url.lowercased()
         if lower.contains("documents/info/statements") {
@@ -724,6 +828,10 @@ final class PortalBrowser {
         // room for a long history paged in with "mehr anzeigen" (≈20 bookings per page)
         if domains.kind == .amazonVisa, Self.isBookingList(url), !visaCaptureTruncated {
             visaBookingBodies.append(body)
+            if AppVariant.isTest, AppDefaults.store.bool(forKey: "test.visa.inspectUnknownMetadata"),
+               visaHistoryInspection.record(body, page: visaBookingBodies.count) {
+                AppDefaults.store.set(visaHistoryInspection.report, forKey: "test.visa.historyShape")
+            }
         }
         if bodies.count > 300 {
             if domains.kind == .amazonVisa {
@@ -1660,6 +1768,7 @@ struct PortalWebSheet: View {
                 if AppVariant.isTest {
                     AppDefaults.store.set("started", forKey: "test.visa.historyCoverage")
                     AppDefaults.store.set("started", forKey: "test.visa.smsDialog")
+                    AppDefaults.store.set("started", forKey: "test.visa.historyShape")
                 }
                 visaVaultPin = model.pinVault()
                 visaHistory = await model.visaPortalHistory(connection.id)
@@ -1731,7 +1840,9 @@ struct PortalWebSheet: View {
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path,
                           visaVaultPin.map({ model.isCurrent($0) }) == true else { continue }
                     let reached = coverage?.reached == true
-                    pager = await browser.pager(clickMore: !reached)
+                    let inspecting = AppVariant.isTest && AppDefaults.store.bool(forKey: "test.visa.inspectUnknownMetadata")
+                    let pauseInspection = inspecting && browser.visaHistoryInspection.shouldPause(after: pages.count)
+                    pager = await browser.pager(clickMore: !reached && !pauseInspection)
                     guard pager.readable, !Task.isCancelled,
                           pages == browser.visaBookingBodies || pager.more else { continue }
                     if pager.interaction.active {
@@ -1762,6 +1873,18 @@ struct PortalWebSheet: View {
                             return " olderThanRequested=\(requested) olderRecords=\(evidence.olderRecords) lastPagePastCutoff=\(evidence.lastPagePastCutoff) pendingSeen=\(evidence.pendingSeen) lastPagePending=\(evidence.lastPagePending) lastPendingFlag=\(flag)"
                         } ?? " detail=unavailable"
                         AppDefaults.store.set(status + detail, forKey: "test.visa.historyCoverage")
+                    }
+                    if inspecting, browser.visaHistoryInspection.firstUnexpectedPage != nil,
+                       browser.visaHistoryInspection.shouldPause(after: browser.visaBookingBodies.count) || !pager.more {
+                        // Test opt-in only: stop collecting after the small sample,
+                        // even if more history is available. Do not complete or
+                        // automatically import the unfinished request.
+                        visaHistoryComplete = false
+                        visaCompletePages = nil
+                        AppDefaults.store.set(browser.visaHistoryInspection.report + "\npaused=true",
+                                              forKey: "test.visa.historyShape")
+                        lastChange = Date()
+                        continue
                     }
                     if pager.more { lastChange = Date() }
                     if !pager.more, n > 0, !loggedLabels {
@@ -1847,6 +1970,12 @@ struct PortalWebSheet: View {
                 }
                 // A deliberate click can still import the recognised bookings,
                 // but an unfinished history request must not be cleared.
+                guard fromButton else { return false }
+            }
+            if AppVariant.isTest, AppDefaults.store.bool(forKey: "test.visa.inspectUnknownMetadata"),
+               browser.visaHistoryInspection.firstUnexpectedPage != nil {
+                visaHistoryComplete = false
+                visaCompletePages = nil
                 guard fromButton else { return false }
             }
         }
