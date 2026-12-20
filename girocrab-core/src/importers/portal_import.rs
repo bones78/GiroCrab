@@ -2356,6 +2356,13 @@ pub struct VisaPortalHistory {
 pub struct VisaPortalCoverage {
     pub reached: bool,
     pub exhausted: bool,
+    /// Structural test diagnostics; never expose dates or booking contents.
+    pub older_records: bool,
+    pub last_page_past_cutoff: bool,
+    pub pending_seen: bool,
+    pub last_page_pending: bool,
+    pub last_pending_flag: Option<bool>,
+    pub older_than_requested: Option<bool>,
     /// Structural reason only, without dates, IDs or booking contents (test diagnostics).
     pub reason: String,
 }
@@ -2365,6 +2372,7 @@ pub struct VisaPortalCoverage {
 fn visa_page_coverage(
     bodies: &[String],
     since: Option<&str>,
+    requested_since: Option<&str>,
 ) -> Result<(VisaPortalCoverage, Vec<String>), &'static str> {
     let mut previous_oldest = None::<String>;
     let mut seen = HashMap::<String, String>::new();
@@ -2375,6 +2383,7 @@ fn visa_page_coverage(
     let mut pending_unknown = false;
     let mut coverage = VisaPortalCoverage {
         reason: "no-booking-pages".into(),
+        older_than_requested: requested_since.map(|_| false),
         ..Default::default()
     };
     for (i, body) in bodies.iter().enumerate() {
@@ -2417,7 +2426,14 @@ fn visa_page_coverage(
             ordered &= previous_oldest
                 .as_ref()
                 .is_none_or(|date| date >= &parsed.date);
-            older_page &= since.is_some_and(|date| parsed.date.as_str() < date);
+            let older = since.is_some_and(|date| parsed.date.as_str() < date);
+            older_page &= older;
+            coverage.older_records |= older;
+            if let Some(date) = requested_since
+                && parsed.date.as_str() < date
+            {
+                coverage.older_than_requested = Some(true);
+            }
             oldest =
                 Some(oldest.map_or_else(|| parsed.date.clone(), |d| d.min(parsed.date.clone())));
             seen.insert(id, parsed.date);
@@ -2429,6 +2445,10 @@ fn visa_page_coverage(
             older_page = false; // a repeated/empty page is not proof of progress
         }
         pending_seen |= pending_on_page;
+        coverage.last_page_past_cutoff = older_page;
+        coverage.pending_seen = pending_seen;
+        coverage.last_page_pending = pending_on_page;
+        coverage.last_pending_flag = pending_flag;
         // An early page with captured authorizations does not invalidate later,
         // ordered pages. Stop only on an entirely older, authorization-free page,
         // and never if the portal announced pending rows we have not seen.
@@ -2541,7 +2561,17 @@ impl Vault {
                 ..Default::default()
             });
         }
-        let (mut coverage, ids) = match visa_page_coverage(&bodies, target.since.as_deref()) {
+        let requested_since = target.request.as_deref().and_then(|value| {
+            use crate::connectors::HistoryRange;
+            use crate::dates::{add_days, today};
+            match HistoryRange::parse(value) {
+                HistoryRange::Days { days } => add_days(today(), -i64::from(days)).map(iso),
+                HistoryRange::Maximum => None,
+            }
+        });
+        let since = target.since.as_deref();
+        let requested_since = requested_since.as_deref();
+        let (mut coverage, ids) = match visa_page_coverage(&bodies, since, requested_since) {
             Ok(result) => result,
             Err(reason) => {
                 return Ok(VisaPortalCoverage {
@@ -3322,52 +3352,67 @@ mod tests {
         let older = page(&["2026-12-08", "2026-12-07"], Some("p3"));
         let since = Some("2026-12-10");
         assert!(
-            !visa_page_coverage(std::slice::from_ref(&newest), since)
+            !visa_page_coverage(std::slice::from_ref(&newest), since, None)
                 .unwrap()
                 .0
                 .reached
         );
         let both = vec![newest.clone(), older.clone()];
-        assert!(visa_page_coverage(&both, since).unwrap().0.reached);
-        assert!(!visa_page_coverage(&both, None).unwrap().0.reached);
+        assert!(visa_page_coverage(&both, since, None).unwrap().0.reached);
+        assert!(!visa_page_coverage(&both, None, None).unwrap().0.reached);
         let reversed = page(&["2026-12-07", "2026-12-15"], Some("p3"));
         assert!(
-            !visa_page_coverage(&[newest.clone(), reversed], since)
+            !visa_page_coverage(&[newest.clone(), reversed], since, None)
                 .unwrap()
                 .0
                 .reached
         );
         let pending = older.replace("LIQUIDATED", "AUTHORIZED");
         assert!(
-            !visa_page_coverage(&[newest.clone(), pending], since)
+            !visa_page_coverage(&[newest.clone(), pending], since, None)
                 .unwrap()
                 .0
                 .reached
         );
         let multi = older.replace(r#""hasMultipleCards":false"#, r#""hasMultipleCards":true"#);
-        assert!(visa_page_coverage(&[newest.clone(), multi], since).is_err());
+        assert!(visa_page_coverage(&[newest.clone(), multi], since, None).is_err());
         let invalid = older.replace("2026-12-07", "invalid-date");
-        assert!(visa_page_coverage(&[newest.clone(), invalid], since).is_err());
+        assert!(visa_page_coverage(&[newest.clone(), invalid], since, None).is_err());
         let with_hold = newest.replacen("LIQUIDATED", "AUTHORIZED", 1).replace(
             r#""hasPendingRecords":false"#,
             r#""hasPendingRecords":true"#,
         );
         let past_hold = vec![with_hold.clone(), older.clone()];
-        assert!(visa_page_coverage(&past_hold, since).unwrap().0.reached);
+        assert!(visa_page_coverage(&past_hold, since, None).unwrap().0.reached);
         let still_pending = older.replace(
             r#""hasPendingRecords":false"#,
             r#""hasPendingRecords":true"#,
         );
         let still_pending = vec![with_hold, still_pending];
-        assert!(!visa_page_coverage(&still_pending, since).unwrap().0.reached);
+        let requested = Some("2026-12-12");
+        let (coverage, _) = visa_page_coverage(&still_pending, since, requested).unwrap();
+        assert!(!coverage.reached);
+        assert_eq!(coverage.reason, "pending-flag");
+        assert!(coverage.older_records && coverage.last_page_past_cutoff);
+        assert!(coverage.pending_seen && !coverage.last_page_pending);
+        assert_eq!(coverage.last_pending_flag, Some(true));
+        assert_eq!(coverage.older_than_requested, Some(true));
+
+        // A requested period can be shorter than the effective safety cutoff.
+        let extended = Some("2026-12-01");
+        let (coverage, _) = visa_page_coverage(&still_pending, extended, since).unwrap();
+        assert!(!coverage.older_records && !coverage.last_page_past_cutoff);
+        assert_eq!(coverage.older_than_requested, Some(true));
+        let (coverage, _) = visa_page_coverage(&still_pending, extended, extended).unwrap();
+        assert_eq!(coverage.older_than_requested, Some(false));
         let not_seen = newest.replace(
             r#""hasPendingRecords":false"#,
             r#""hasPendingRecords":true"#,
         );
         let not_seen = vec![not_seen, older];
-        assert!(!visa_page_coverage(&not_seen, since).unwrap().0.reached);
+        assert!(!visa_page_coverage(&not_seen, since, None).unwrap().0.reached);
         let last = page(&["2026-12-08"], None);
-        let (coverage, _) = visa_page_coverage(&[newest, last], since).unwrap();
+        let (coverage, _) = visa_page_coverage(&[newest, last], since, None).unwrap();
         assert!(coverage.reached && coverage.exhausted);
     }
 

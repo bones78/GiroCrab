@@ -1696,7 +1696,12 @@ struct PortalWebSheet: View {
                         else if visaHistory == nil { "no-history-target" }
                         else { coverage?.reason ?? "coverage-unavailable" }
                         let status = "reason=\(reason) pages=\(pages.count) recognized=\(n) cutoff=\(visaHistory?.since != nil) reached=\(reached) more=\(pager.more) older=\(pager.older) exhausted=\(coverage?.exhausted == true)"
-                        AppDefaults.store.set(status, forKey: "test.visa.historyCoverage")
+                        let detail = coverage.map { evidence in
+                            let requested = evidence.olderThanRequested.map { String($0) } ?? "n/a"
+                            let flag = evidence.lastPendingFlag.map { String($0) } ?? "unknown"
+                            return " olderThanRequested=\(requested) olderRecords=\(evidence.olderRecords) lastPagePastCutoff=\(evidence.lastPagePastCutoff) pendingSeen=\(evidence.pendingSeen) lastPagePending=\(evidence.lastPagePending) lastPendingFlag=\(flag)"
+                        } ?? " detail=unavailable"
+                        AppDefaults.store.set(status + detail, forKey: "test.visa.historyCoverage")
                     }
                     if pager.more { lastChange = Date() }
                     if !pager.more, n > 0, !loggedLabels {
