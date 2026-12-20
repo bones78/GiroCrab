@@ -2397,9 +2397,12 @@ fn visa_page_coverage(
                 ordered &= date == &parsed.date;
                 continue;
             }
-            ordered &= previous_oldest.as_ref().is_none_or(|date| date >= &parsed.date);
+            ordered &= previous_oldest
+                .as_ref()
+                .is_none_or(|date| date >= &parsed.date);
             older_page &= since.is_some_and(|date| parsed.date.as_str() < date);
-            oldest = Some(oldest.map_or_else(|| parsed.date.clone(), |d| d.min(parsed.date.clone())));
+            oldest =
+                Some(oldest.map_or_else(|| parsed.date.clone(), |d| d.min(parsed.date.clone())));
             seen.insert(id, parsed.date);
         }
         if let Some(oldest) = oldest {
@@ -2447,7 +2450,9 @@ impl Vault {
         )?;
         type HistoryAccount = (i64, Option<i64>, Option<String>, Option<String>);
         let accounts: Vec<HistoryAccount> = q
-            .query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map([connection_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
             .collect::<Result<_, _>>()?;
         if accounts.len() > 1 || accounts.first().is_some_and(|a| a.1.is_some()) {
             return Ok(target);
@@ -3257,7 +3262,8 @@ mod tests {
                     "id": format!("{date}-{i}"), "date": date, "amount": -12,
                     "transactionStatusCode": "LIQUIDATED"
                 })).collect::<Vec<_>>()
-            }).to_string()
+            })
+            .to_string()
         };
         let newest = page(&["2026-12-19", "2026-12-10", "2026-12-09"], Some("p2"));
         let older = page(&["2026-12-08", "2026-12-07"], Some("p3"));
@@ -3321,7 +3327,8 @@ mod tests {
         v.finish_amazon_visa_portal_history(conn, "max".into())
             .unwrap();
         assert_eq!(v.pending_full_history(conn).unwrap(), None);
-        v.set_setting("sync.days_back".into(), "365".into()).unwrap();
+        v.set_setting("sync.days_back".into(), "365".into())
+            .unwrap();
         assert_eq!(
             v.amazon_visa_portal_history(conn).unwrap().since,
             Some(iso(today() - days(365)))
@@ -3340,14 +3347,18 @@ mod tests {
         assert_eq!(target.since, Some(iso(today() - days(13))));
         assert!(target.known_account.is_some());
         // A different card with no known booking cannot use the old account's cutoff.
-        let page = |id: &str| serde_json::json!({
-            "hasMultipleCards": false,
-            "metadata": {"hasPendingRecords": false},
-            "elements": [{"id": id, "date": iso(today() - days(20)), "amount": -12}]
-        }).to_string();
+        let page = |id: &str| {
+            serde_json::json!({
+                "hasMultipleCards": false,
+                "metadata": {"hasPendingRecords": false},
+                "elements": [{"id": id, "date": iso(today() - days(20)), "amount": -12}]
+            })
+            .to_string()
+        };
         assert!(
             !v.amazon_visa_portal_history_coverage(target.clone(), vec![page("other")])
-                .unwrap().reached
+                .unwrap()
+                .reached
         );
         let known = serde_json::json!({
             "hasMultipleCards": false,
@@ -3355,10 +3366,9 @@ mod tests {
             "elements": [{"id":"T1", "date":iso(today() - days(3)), "amount":-12}]
         });
         assert!(
-            v.amazon_visa_portal_history_coverage(
-                target,
-                vec![known.to_string(), page("older")],
-            ).unwrap().reached
+            v.amazon_visa_portal_history_coverage(target, vec![known.to_string(), page("older")],)
+                .unwrap()
+                .reached
         );
     }
 
