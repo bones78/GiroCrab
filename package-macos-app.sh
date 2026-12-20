@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds a distributable GiroCrab.app (ad-hoc signed) and zips it:
-#   dist/GiroCrab.app
-#   dist/GiroCrab-macOS-arm64.zip
+# Test fork only: builds an isolated, ad-hoc signed GiroCrab Test.app.
+#   dist-test/GiroCrab Test.app
+#   dist-test/GiroCrab-Test-macOS-arm64.zip
 #
 # Requirements: macOS 15+, Xcode 16+, rustup (aarch64-apple-darwin)
 set -euo pipefail
@@ -9,8 +9,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-APP="dist/GiroCrab.app"
-ZIP="dist/GiroCrab-macOS-arm64.zip"
+APP="dist-test/GiroCrab Test.app"
+ZIP="dist-test/GiroCrab-Test-macOS-arm64.zip"
 VERSION="${GIROCRAB_VERSION:-$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)}"
 VERSION="${VERSION:-0.0.0}"
 # CFBundleVersion: what Sparkle compares. Stable releases use the plain version;
@@ -19,13 +19,8 @@ VERSION="${VERSION:-0.0.0}"
 # before the next beta/stable) – verified against Sparkle's version comparator.
 BUILD_VERSION="${GIROCRAB_BUILD_VERSION:-$VERSION}"
 
-# In-app updates (Sparkle). Enabled only when the EdDSA public key is known:
-# env GIROCRAB_SPARKLE_PUBLIC_KEY or scripts/sparkle-public-ed-key.txt (one line,
-# from Sparkle's generate_keys). Without it the updater stays off entirely.
-SPARKLE_PUBLIC_KEY="${GIROCRAB_SPARKLE_PUBLIC_KEY:-}"
-if [ -z "$SPARKLE_PUBLIC_KEY" ] && [ -f scripts/sparkle-public-ed-key.txt ]; then
-  SPARKLE_PUBLIC_KEY="$(tr -d '[:space:]' < scripts/sparkle-public-ed-key.txt)"
-fi
+# Never register the production update feed in this isolated test build.
+SPARKLE_PUBLIC_KEY=""
 # One signed feed for all channels, attached to the latest stable release
 # (GitHub's "latest" never points at a pre-release or draft). Beta/nightly
 # items are filtered by Sparkle channel in the app.
@@ -68,7 +63,7 @@ source scripts/rust-toolchain.sh
 "$CARGO" build --release -q -p girocrab-mcp --target "$MAC_TARGET" --target-dir "$MCP_TARGET_DIR"
 
 echo "==> Assembling $APP"
-rm -rf dist
+rm -rf dist-test
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/GiroCrabMac" "$APP/Contents/MacOS/GiroCrabMac"
 mkdir -p "$APP/Contents/Helpers"
@@ -120,9 +115,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>GiroCrab</string>
-    <key>CFBundleDisplayName</key><string>GiroCrab</string>
-    <key>CFBundleIdentifier</key><string>app.girocrab.mac</string>
+    <key>CFBundleName</key><string>GiroCrab Test</string>
+    <key>CFBundleDisplayName</key><string>GiroCrab Test</string>
+    <key>CFBundleIdentifier</key><string>app.girocrab.mac.test</string>
     <key>CFBundleExecutable</key><string>GiroCrabMac</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -131,8 +126,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>CFBundleVersion</key><string>${BUILD_VERSION}</string>
     <key>CFBundleURLTypes</key><array><dict>
-      <key>CFBundleURLName</key><string>app.girocrab.link</string>
-      <key>CFBundleURLSchemes</key><array><string>girocrab</string></array>
+      <key>CFBundleURLName</key><string>app.girocrab.link.test</string>
+      <key>CFBundleURLSchemes</key><array><string>girocrab-test</string></array>
     </dict></array>
     <key>LSMinimumSystemVersion</key><string>${MACOS_MIN_VERSION}</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -169,10 +164,10 @@ fi
 # UI translations: the SwiftUI code looks strings up in Bundle.main (this bundle).
 echo "==> Compiling localisations"
 xcrun xcstringstool compile GiroCrabApp/Xcode/App/Localizable.xcstrings --output-directory "$APP/Contents/Resources"
-# InfoPlist: only English; German stays the Info.plist value above.
-xcrun xcstringstool compile GiroCrabApp/Xcode/App/InfoPlist.xcstrings --language en --output-directory "$APP/Contents/Resources"
+# Keep the test name in every language; the normal InfoPlist catalog can override it.
 
-echo "==> Ad-hoc signing"
+echo "==> Checking test identity and signing"
+[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")" = "app.girocrab.mac.test" ] || exit 1
 scripts/sign-app.sh - "$APP"
 
 echo "==> Zipping"
