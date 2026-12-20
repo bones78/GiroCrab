@@ -3269,7 +3269,7 @@ mod tests {
         let older = page(&["2026-12-08", "2026-12-07"], Some("p3"));
         let since = Some("2026-12-10");
         assert!(
-            !visa_page_coverage(&[newest.clone()], since)
+            !visa_page_coverage(std::slice::from_ref(&newest), since)
                 .unwrap()
                 .0
                 .reached
