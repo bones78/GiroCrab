@@ -3348,17 +3348,22 @@ mod tests {
         assert!(visa_page_coverage(&[newest.clone(), multi], since).is_err());
         let invalid = older.replace("2026-12-07", "invalid-date");
         assert!(visa_page_coverage(&[newest.clone(), invalid], since).is_err());
-        let with_hold = newest
-            .replacen("LIQUIDATED", "AUTHORIZED", 1)
-            .replace(r#""hasPendingRecords":false"#, r#""hasPendingRecords":true"#);
+        let with_hold = newest.replacen("LIQUIDATED", "AUTHORIZED", 1).replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
         let past_hold = vec![with_hold.clone(), older.clone()];
         assert!(visa_page_coverage(&past_hold, since).unwrap().0.reached);
-        let still_pending =
-            older.replace(r#""hasPendingRecords":false"#, r#""hasPendingRecords":true"#);
+        let still_pending = older.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
         let still_pending = vec![with_hold, still_pending];
         assert!(!visa_page_coverage(&still_pending, since).unwrap().0.reached);
-        let not_seen =
-            newest.replace(r#""hasPendingRecords":false"#, r#""hasPendingRecords":true"#);
+        let not_seen = newest.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
         let not_seen = vec![not_seen, older];
         assert!(!visa_page_coverage(&not_seen, since).unwrap().0.reached);
         let last = page(&["2026-12-08"], None);
