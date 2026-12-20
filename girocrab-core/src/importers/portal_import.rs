@@ -3383,7 +3383,12 @@ mod tests {
             r#""hasPendingRecords":true"#,
         );
         let past_hold = vec![with_hold.clone(), older.clone()];
-        assert!(visa_page_coverage(&past_hold, since, None).unwrap().0.reached);
+        assert!(
+            visa_page_coverage(&past_hold, since, None)
+                .unwrap()
+                .0
+                .reached
+        );
         let still_pending = older.replace(
             r#""hasPendingRecords":false"#,
             r#""hasPendingRecords":true"#,
@@ -3410,7 +3415,12 @@ mod tests {
             r#""hasPendingRecords":true"#,
         );
         let not_seen = vec![not_seen, older];
-        assert!(!visa_page_coverage(&not_seen, since, None).unwrap().0.reached);
+        assert!(
+            !visa_page_coverage(&not_seen, since, None)
+                .unwrap()
+                .0
+                .reached
+        );
         let last = page(&["2026-12-08"], None);
         let (coverage, _) = visa_page_coverage(&[newest, last], since, None).unwrap();
         assert!(coverage.reached && coverage.exhausted);
