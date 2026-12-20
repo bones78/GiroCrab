@@ -1365,16 +1365,51 @@ final class PortalBrowser {
     static func pagerScript(clickMore: Bool) -> String {
         """
         (function(){
-          var vis = function(e){ var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-          var label = function(b){ return (b.innerText || b.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' '); };
-          var buttons = Array.prototype.filter.call(document.querySelectorAll('button,a,[role=button]'),
-            function(b){ var t = label(b); return vis(b) && !b.disabled && t && t.length <= 40; });
+          var vis = function(e) {
+            var r = e.getBoundingClientRect(), style = window.getComputedStyle(e);
+            return r.width > 0 && r.height > 0 && style.visibility !== 'hidden'
+              && style.visibility !== 'collapse' && style.opacity !== '0'
+              && !e.closest('[hidden],[aria-hidden="true"]');
+          };
+          var label = function(b) {
+            var title = b.innerText || b.getAttribute('aria-label') || '';
+            // The value attribute of a submit/button input is its label, not a credential.
+            if (!title && b.matches('input[type=submit],input[type=button]')) title = b.getAttribute('value') || '';
+            return title.trim().replace(/\\s+/g, ' ');
+          };
+          var enabled = function(b) {
+            return vis(b) && !b.disabled && !b.matches(':disabled')
+              && b.getAttribute('aria-disabled') !== 'true' && !b.closest('[inert]');
+          };
+          var candidates = Array.from(document.querySelectorAll('button,a,[role=button],input[type=submit],input[type=button]'));
+          var next = candidates.filter(function(b){ return /^(weiter|continue|next)$/i.test(label(b)); });
+          var confirm = candidates.filter(function(b){ return /^(bestätigen|confirm)$/i.test(label(b)); });
+          // Detect interaction, not its contents. Never read or write a code-entry value,
+          // or click any of the authentication controls (including disabled buttons).
+          var fields = Array.from(document.querySelectorAll('input')).filter(vis);
+          var codeField = fields.some(function(i) {
+            var metadata = ['autocomplete', 'name', 'id', 'aria-label', 'placeholder']
+              .map(function(a){ return i.getAttribute(a) || ''; }).join(' ');
+            return /one-time-code|otp|sms|einmalcode|einmalpasswort|bestätigungscode|sicherheitscode|verification.?code/i.test(metadata);
+          });
+          var numericField = fields.some(function(i) {
+            return /^(tel|number)$/.test(i.type) || /^(numeric|decimal|tel)$/.test(i.inputMode)
+              || i.getAttribute('maxlength') === '1';
+          });
+          var modal = Array.from(document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal="true"]')).some(vis);
+          var interaction = {active: false, modal: modal, codeField: codeField, numericField: numericField,
+            nextPresent: next.length > 0, nextVisible: next.some(vis), nextEnabled: next.some(enabled),
+            confirmPresent: confirm.length > 0, confirmVisible: confirm.some(vis), confirmEnabled: confirm.some(enabled)};
+          // Some portal dialogs have no ARIA role, and a disabled confirmation is
+          // still an active interaction. Do not page through the list underneath it.
+          interaction.active = modal || codeField || interaction.confirmVisible || (interaction.nextVisible && numericField);
+          var buttons = candidates.filter(function(b) { var t = label(b); return b.matches('button,a,[role=button]') && enabled(b) && t && t.length <= 40; });
           var more = buttons.find(function(b){ return /^(mehr|weitere) (anzeigen|laden)$/i.test(label(b)); });
           var older = buttons.find(function(b){ return /umsätze anzeigen|ältere umsätze|alle umsätze/i.test(label(b)); });
-          if (more && \(clickMore)) more.click();
-          var labels = buttons.map(function(b){ return label(b).replace(/[0-9]/g, '9'); })
+          if (more && \(clickMore) && !interaction.active) more.click();
+          var labels = interaction.active ? [] : buttons.map(function(b){ return label(b).replace(/[0-9]/g, '9'); })
             .filter(function(t, i, a){ return a.indexOf(t) === i; }).slice(0, 25);
-          return JSON.stringify({more: !!more, older: !!older, labels: labels});
+          return JSON.stringify({more: !!more, older: !!older, labels: labels, interaction: interaction});
         })()
         """
     }
@@ -1383,13 +1418,28 @@ final class PortalBrowser {
         var more = false, older = false
         /// A failed DOM probe is not evidence that the paging buttons have disappeared.
         var readable = false
-        enum CodingKeys: String, CodingKey { case more, older, labels }
+        var interaction = Interaction()
+        enum CodingKeys: String, CodingKey { case more, older, labels, interaction }
         /// Visible button labels (digits masked) – UI texts only, for the debug log.
         var labels: [String] = []
+
+        struct Interaction: Decodable {
+            var active = false, modal = false, codeField = false, numericField = false
+            var nextPresent = false, nextVisible = false, nextEnabled = false
+            var confirmPresent = false, confirmVisible = false, confirmEnabled = false
+
+            /// Only booleans, never page text or the code, for the isolated test app.
+            var diagnostic: String {
+                "active=\(active) modal=\(modal) codeField=\(codeField) numericField=\(numericField)"
+                    + " nextPresent=\(nextPresent) nextVisible=\(nextVisible) nextEnabled=\(nextEnabled)"
+                    + " confirmPresent=\(confirmPresent) confirmVisible=\(confirmVisible) confirmEnabled=\(confirmEnabled)"
+            }
+        }
     }
 
     func pager(clickMore: Bool) async -> Pager {
-        guard let s = try? await webView.evaluateJavaScript(Self.pagerScript(clickMore: clickMore)) as? String,
+        guard onPortal,
+              let s = try? await webView.evaluateJavaScript(Self.pagerScript(clickMore: clickMore)) as? String,
               var p = try? JSONDecoder().decode(Pager.self, from: Data(s.utf8)) else { return Pager() }
         p.readable = true
         return p
@@ -1609,6 +1659,7 @@ struct PortalWebSheet: View {
             if connection.connector == .amazonVisa {
                 if AppVariant.isTest {
                     AppDefaults.store.set("started", forKey: "test.visa.historyCoverage")
+                    AppDefaults.store.set("started", forKey: "test.visa.smsDialog")
                 }
                 visaVaultPin = model.pinVault()
                 visaHistory = await model.visaPortalHistory(connection.id)
@@ -1683,6 +1734,15 @@ struct PortalWebSheet: View {
                     pager = await browser.pager(clickMore: !reached)
                     guard pager.readable, !Task.isCancelled,
                           pages == browser.visaBookingBodies || pager.more else { continue }
+                    if pager.interaction.active {
+                        if AppVariant.isTest {
+                            AppDefaults.store.set(pager.interaction.diagnostic, forKey: "test.visa.smsDialog")
+                        }
+                        // A modal can cover the transaction route without changing its URL.
+                        // Leave it to the user; resume only once the portal removes it.
+                        lastChange = Date()
+                        continue
+                    }
                     olderOffered = pager.older
                     // The button may still be visible when enough pages were loaded.
                     visaHistoryComplete = reached || (!pager.more && !pager.older && coverage?.exhausted == true)
@@ -1775,6 +1835,21 @@ struct PortalWebSheet: View {
         busy = true
         defer { busy = false }
         let rows = await browser.domRowsJSON()
+        if connection.connector == .amazonVisa {
+            // The user can open a dialog while the automatic import is awaiting
+            // the vault. Recheck without paging before importing or closing.
+            let check = await browser.pager(clickMore: false)
+            if !check.readable || check.interaction.active {
+                visaHistoryComplete = false
+                visaCompletePages = nil
+                if AppVariant.isTest, check.interaction.active {
+                    AppDefaults.store.set(check.interaction.diagnostic, forKey: "test.visa.smsDialog")
+                }
+                // A deliberate click can still import the recognised bookings,
+                // but an unfinished history request must not be cleared.
+                guard fromButton else { return false }
+            }
+        }
         guard !Task.isCancelled,
               connection.connector != .amazonVisa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
         let completedRequest = visaHistoryComplete && !browser.loading && !browser.visaCaptureTruncated
