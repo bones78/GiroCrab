@@ -430,7 +430,11 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         guard let d = m.body as? [String: Any], let body = d["body"] as? String else { return }
         let url = d["url"] as? String ?? ""
         let card = d["card"] as? String ?? ""
-        Task { @MainActor in self.target?.captured(body, url: url, card: card) }
+        let method = d["method"] as? String ?? ""
+        let status = d["status"] as? Int
+        Task { @MainActor in
+            self.target?.captured(body, url: url, card: card, method: method, httpStatus: status)
+        }
     }
 }
 
@@ -559,6 +563,10 @@ final class PortalBrowser {
     private(set) var visaBookingBodies: [String] = []
     private(set) var visaCaptureTruncated = false
     @ObservationIgnored private(set) var visaHistoryInspection = VisaHistoryInspection()
+    /// A failed GET may be replaced only by an immediate successful retry of
+    /// the identical, explicitly paged request for the same card. Memory only.
+    @ObservationIgnored private var visaFailedGet: Data?
+    @ObservationIgnored private var visaListResponses = 0
     /// Labels of the card keys seen so far (Amex card switcher, #243).
     private(set) var cards: [PortalCard] = []
     /// The card the portal is being switched to, and the card shown before the switch.
@@ -599,10 +607,10 @@ final class PortalBrowser {
     static let hook = """
     (function(){
       if (window.__gcHooked) return; window.__gcHooked = true;
-      var post = function(url, body, card) { try {
+      var post = function(url, body, card, method, status) { try {
         if (!body || body.length > 3000000) return;
         var t = body.trim().charAt(0); if (t !== '{' && t !== '[') return;
-        window.webkit.messageHandlers.girocrab.postMessage({url: String(url), body: body, card: card || ''});
+        window.webkit.messageHandlers.girocrab.postMessage({url: String(url), body: body, card: card || '', method: method || '', status: status});
       } catch (e) {} };
       // Which card a request is for (Amex: an account token header, #243). The app
       // keeps only a hash of it to group the responses per card.
@@ -618,15 +626,16 @@ final class PortalBrowser {
       if (of) { window.fetch = function() {
         var a = arguments, p = of.apply(this, a);
         var c = cardOf(a[1] && a[1].headers) || cardOf(a[0] && a[0].headers);
-        p.then(function(r) { try { var u = (a[0] && a[0].url) || a[0]; r.clone().text().then(function(b) { post(u, b, c); }); } catch (e) {} }).catch(function(){});
+        var m = (a[1] && a[1].method) || (a[0] && a[0].method) || 'GET';
+        p.then(function(r) { try { var u = (a[0] && a[0].url) || a[0]; r.clone().text().then(function(b) { post(u, b, c, m, r.status); }); } catch (e) {} }).catch(function(){});
         return p; }; }
       var ox = XMLHttpRequest.prototype.open, oh = XMLHttpRequest.prototype.setRequestHeader;
       XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
         try { if (isCard(k)) this.__gcc = String(v); } catch (e) {}
         return oh.apply(this, arguments); };
       XMLHttpRequest.prototype.open = function(m, u) {
-        this.__gcu = u;
-        this.addEventListener('load', function() { try { if (this.responseType === '' || this.responseType === 'text') post(this.__gcu, this.responseText, this.__gcc); } catch (e) {} });
+        this.__gcu = u; this.__gcm = m;
+        this.addEventListener('load', function() { try { if (this.responseType === '' || this.responseType === 'text') post(this.__gcu, this.responseText, this.__gcc, this.__gcm, this.status); } catch (e) {} });
         return ox.apply(this, arguments); };
     })();
     """
@@ -699,9 +708,9 @@ final class PortalBrowser {
     /// memory only, for the statement download while the session is open.
     @ObservationIgnored private(set) var statementList: (body: String, url: String, token: String)?
 
-    /// Opt-in, test-copy only: characterize the first unexpected JSON response
-    /// and at most two following responses. No arbitrary keys or values go to
-    /// preferences; the existing secure capture stays in memory.
+    /// Opt-in, test-copy only: characterize the first unexpected response
+    /// and at most two following responses. This probe never affects paging
+    /// or import. No arbitrary keys, URLs, tokens or values go to preferences.
     struct VisaHistoryInspection {
         private(set) var firstUnexpectedPage: Int?
         private var samples: [String] = []
@@ -781,20 +790,22 @@ final class PortalBrowser {
             return Shape(metadataKnown: root["metadata"] is [String: Any], summary: parts.joined(separator: " "))
         }
 
-        mutating func record(_ body: String, page: Int) -> Bool {
+        mutating func record(_ body: String, page: Int, method: String = "",
+                             httpStatus: Int? = nil, retryCandidate: Bool = false, recovered: Bool = false) -> Bool {
             guard samples.count < 3 else { return false }
             if let first = firstUnexpectedPage, page > first + 2 { return false }
             let evidence = Self.shape(body)
+            let status = httpStatus.flatMap { (100...599).contains($0) ? $0 : nil }
+            let verb = method.uppercased()
+            let safeVerb = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].contains(verb)
+                ? verb : "unknown"
             if firstUnexpectedPage == nil {
-                guard !evidence.metadataKnown else { return false }
+                guard !evidence.metadataKnown || status.map({ !(200..<300).contains($0) }) == true else { return false }
                 firstUnexpectedPage = page
             }
-            samples.append("page=\(page) \(evidence.summary)")
+            let statusLabel = status.map { String($0) } ?? "unknown"
+            samples.append("page=\(page) method=\(safeVerb) httpStatus=\(statusLabel) retryCandidate=\(retryCandidate) recovered=\(recovered) \(evidence.summary)")
             return true
-        }
-
-        func shouldPause(after page: Int) -> Bool {
-            firstUnexpectedPage.map { page >= $0 + 2 } ?? false
         }
 
         var report: String {
@@ -802,7 +813,44 @@ final class PortalBrowser {
         }
     }
 
-    func captured(_ body: String, url: String, card: String = "") {
+    /// Only an explicit cursor/page in a GET identifies the same page across
+    /// retries. An opaque server-side paging state or a POST body does not.
+    private static func visaRetryKey(url: String, method: String, card: String) -> Data? {
+        let pagingKeys = ["cursor", "nextcursor", "page", "pagenumber", "offset",
+                          "continuationtoken", "pagetoken"]
+        guard method.uppercased() == "GET",
+              let items = URLComponents(string: url)?.queryItems,
+              items.contains(where: {
+                  pagingKeys.contains($0.name.lowercased()) && !($0.value ?? "").isEmpty
+              }) else { return nil }
+        return Data(SHA256.hash(data: Data((url + "\n" + card).utf8)))
+    }
+
+    /// Keep a failed response as an unresolved gap, not as evidence of either
+    /// list exhaustion or a date boundary. Only an immediately repeated GET
+    /// with the same explicit cursor and card can repair that gap.
+    private func captureVisaPage(_ body: String, url: String, card: String,
+                                 method: String, httpStatus: Int?) -> Bool {
+        let success = httpStatus.map { (200..<300).contains($0) }
+        let failed = httpStatus.map { (400...599).contains($0) } == true
+        let retryKey = failed || visaFailedGet != nil ? Self.visaRetryKey(url: url, method: method, card: card) : nil
+        let samePage = retryKey != nil && retryKey == visaFailedGet && !visaBookingBodies.isEmpty
+        visaFailedGet = failed ? retryKey : nil
+        if success == true && samePage {
+            visaBookingBodies[visaBookingBodies.count - 1] = body
+            return true
+        }
+        // A non-successful HTTP response cannot prove coverage even if it looks
+        // like a list. Repeated failures of the same request are one gap.
+        if success == false {
+            if !failed || !samePage { visaBookingBodies.append("{}") }
+        } else {
+            visaBookingBodies.append(body)
+        }
+        return false
+    }
+
+    func captured(_ body: String, url: String, card: String = "", method: String = "", httpStatus: Int? = nil) {
         let lower = url.lowercased()
         if lower.contains("documents/info/statements") {
             statementList = (body, url, card)
@@ -827,15 +875,19 @@ final class PortalBrowser {
         bodyCards.append(key)
         // room for a long history paged in with "mehr anzeigen" (≈20 bookings per page)
         if domains.kind == .amazonVisa, Self.isBookingList(url), !visaCaptureTruncated {
-            visaBookingBodies.append(body)
+            visaListResponses += 1
+            let recovered = captureVisaPage(body, url: url, card: key, method: method, httpStatus: httpStatus)
             if AppVariant.isTest, AppDefaults.store.bool(forKey: "test.visa.inspectUnknownMetadata"),
-               visaHistoryInspection.record(body, page: visaBookingBodies.count) {
+               visaHistoryInspection.record(body, page: visaListResponses, method: method,
+                                            httpStatus: httpStatus, retryCandidate: visaFailedGet != nil,
+                                            recovered: recovered) {
                 AppDefaults.store.set(visaHistoryInspection.report, forKey: "test.visa.historyShape")
             }
         }
         if bodies.count > 300 {
             if domains.kind == .amazonVisa {
                 visaCaptureTruncated = true
+                visaFailedGet = nil
                 visaBookingBodies.removeAll()
             }
             bodies.removeFirst(bodies.count - 300)
@@ -1840,9 +1892,7 @@ struct PortalWebSheet: View {
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path,
                           visaVaultPin.map({ model.isCurrent($0) }) == true else { continue }
                     let reached = coverage?.reached == true
-                    let inspecting = AppVariant.isTest && AppDefaults.store.bool(forKey: "test.visa.inspectUnknownMetadata")
-                    let pauseInspection = inspecting && browser.visaHistoryInspection.shouldPause(after: pages.count)
-                    pager = await browser.pager(clickMore: !reached && !pauseInspection)
+                    pager = await browser.pager(clickMore: !reached)
                     guard pager.readable, !Task.isCancelled,
                           pages == browser.visaBookingBodies || pager.more else { continue }
                     if pager.interaction.active {
@@ -1873,18 +1923,6 @@ struct PortalWebSheet: View {
                             return " olderThanRequested=\(requested) olderRecords=\(evidence.olderRecords) lastPagePastCutoff=\(evidence.lastPagePastCutoff) pendingSeen=\(evidence.pendingSeen) lastPagePending=\(evidence.lastPagePending) lastPendingFlag=\(flag)"
                         } ?? " detail=unavailable"
                         AppDefaults.store.set(status + detail, forKey: "test.visa.historyCoverage")
-                    }
-                    if inspecting, browser.visaHistoryInspection.firstUnexpectedPage != nil,
-                       browser.visaHistoryInspection.shouldPause(after: browser.visaBookingBodies.count) || !pager.more {
-                        // Test opt-in only: stop collecting after the small sample,
-                        // even if more history is available. Do not complete or
-                        // automatically import the unfinished request.
-                        visaHistoryComplete = false
-                        visaCompletePages = nil
-                        AppDefaults.store.set(browser.visaHistoryInspection.report + "\npaused=true",
-                                              forKey: "test.visa.historyShape")
-                        lastChange = Date()
-                        continue
                     }
                     if pager.more { lastChange = Date() }
                     if !pager.more, n > 0, !loggedLabels {
@@ -1970,12 +2008,6 @@ struct PortalWebSheet: View {
                 }
                 // A deliberate click can still import the recognised bookings,
                 // but an unfinished history request must not be cleared.
-                guard fromButton else { return false }
-            }
-            if AppVariant.isTest, AppDefaults.store.bool(forKey: "test.visa.inspectUnknownMetadata"),
-               browser.visaHistoryInspection.firstUnexpectedPage != nil {
-                visaHistoryComplete = false
-                visaCompletePages = nil
                 guard fromButton else { return false }
             }
         }

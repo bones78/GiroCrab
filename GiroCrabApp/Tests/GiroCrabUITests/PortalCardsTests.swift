@@ -47,6 +47,67 @@ final class PortalCardsTests: XCTestCase {
         b.teardown()
     }
 
+    func testVisaCoverageRepairsAnImmediateFailedGetForTheSameCursor() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let base = "https://kunden.openbankpay.com/api/cards/transactions"
+        let first = #"{"metadata":{"hasPendingRecords":false,"nextCursor":"demo"},"hasMultipleCards":false,"elements":[]}"#
+        let last = #"{"metadata":{"hasPendingRecords":false,"nextCursor":null},"hasMultipleCards":false,"elements":[]}"#
+        let failure = #"{"demoError":true}"#
+        b.captured(first, url: base, method: "GET", httpStatus: 200)
+        b.captured(failure, url: base + "?cursor=demo", method: "GET", httpStatus: 403)
+        // The failure must block coverage, even if a later page looks valid.
+        XCTAssertEqual(b.visaBookingBodies, [first, "{}"])
+        b.captured(failure, url: base + "?cursor=demo", method: "GET", httpStatus: 403)
+        XCTAssertEqual(b.visaBookingBodies, [first, "{}"])
+        b.captured(last, url: base + "?cursor=demo", method: "GET", httpStatus: 200)
+        XCTAssertEqual(b.visaBookingBodies, [first, last])
+        // Evidence repair must not change the normal booking capture/import.
+        XCTAssertEqual(b.bodies, [first, failure, failure, last])
+    }
+
+    func testVisaCoverageDoesNotSkipUnprovenGaps() {
+        let base = "https://kunden.openbankpay.com/api/cards/transactions"
+        let failure = #"{"demoError":true}"#
+        let last = #"{"metadata":{"hasPendingRecords":false,"nextCursor":null},"hasMultipleCards":false,"elements":[]}"#
+        // A different cursor, different card, POST, or implicit server-side
+        // paging is not evidence that the missing page was retried.
+        let cases = [
+            ("GET", base + "?cursor=a", base + "?cursor=b", "demo-card", "demo-card"),
+            ("GET", base + "?cursor=a", base + "?cursor=a", "demo-card", "other-card"),
+            ("POST", base + "?cursor=a", base + "?cursor=a", "demo-card", "demo-card"),
+            ("GET", base, base, "demo-card", "demo-card")
+        ]
+        for (method, failedURL, retryURL, failedCard, retryCard) in cases {
+            let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+            b.captured(failure, url: failedURL, card: failedCard, method: method, httpStatus: 403)
+            b.captured(last, url: retryURL, card: retryCard, method: method, httpStatus: 200)
+            XCTAssertEqual(b.visaBookingBodies, ["{}", last])
+            b.teardown()
+        }
+
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        b.captured(failure, url: base + "?cursor=a", method: "GET", httpStatus: 200)
+        b.captured(last, url: base + "?cursor=a", method: "GET", httpStatus: 200)
+        // A successful HTTP response of an unknown shape may contain a
+        // different history format. Do not silently drop it.
+        XCTAssertEqual(b.visaBookingBodies, [failure, last])
+    }
+
+    func testVisaCoverageDoesNotUseAnHttpErrorAsExhaustionEvidence() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let base = "https://kunden.openbankpay.com/api/cards/transactions"
+        let last = #"{"metadata":{"hasPendingRecords":false,"nextCursor":null},"hasMultipleCards":false,"elements":[]}"#
+        b.captured(last, url: base + "?cursor=a", method: "GET", httpStatus: 503)
+        XCTAssertEqual(b.visaBookingBodies, ["{}"])
+        b.captured(last, url: base + "?cursor=b", method: "GET", httpStatus: 200)
+        b.captured(last, url: base + "?cursor=a", method: "GET", httpStatus: 200)
+        // A later matching URL cannot repair a gap after another page.
+        XCTAssertEqual(b.visaBookingBodies, ["{}", last, last])
+    }
+
     func testVisaHistoryInspectionReportsOnlyAllowlistedStructure() {
         let body = #"{"elements":[{"id":"DEMO-ID","bookingDate":"2025-01-03","amount":42.55,"description":"DEMO-MERCHANT","transactionStatusCode":"LIQUIDATED"},{"id":"DEMO-HOLD","date":"2025-01-04","transactionStatusCode":"AUTHORIZED"}],"pagination":{"nextCursor":"DEMO-CURSOR","anotherPrivateKey":"DEMO-VALUE"},"DEMO-UNKNOWN-KEY":"DEMO-SECRET"}"#
         let shape = PortalBrowser.VisaHistoryInspection.shape(body)
@@ -65,18 +126,18 @@ final class PortalCardsTests: XCTestCase {
         let normal = #"{"metadata":{"hasPendingRecords":false,"nextCursor":"demo"},"elements":[]}"#
         let unexpected = #"{"elements":[]}"#
         var inspection = PortalBrowser.VisaHistoryInspection()
-        XCTAssertFalse(inspection.record(normal, page: 17))
+        XCTAssertFalse(inspection.record(normal, page: 17, method: "GET", httpStatus: 200))
         XCTAssertNil(inspection.firstUnexpectedPage)
-        XCTAssertFalse(inspection.shouldPause(after: 17))
-        XCTAssertTrue(inspection.record(unexpected, page: 18))
+        XCTAssertTrue(inspection.record(unexpected, page: 18, method: "GET", httpStatus: 403, retryCandidate: true))
         XCTAssertEqual(inspection.firstUnexpectedPage, 18)
-        XCTAssertFalse(inspection.shouldPause(after: 18))
-        XCTAssertTrue(inspection.record(normal, page: 19))
-        XCTAssertFalse(inspection.shouldPause(after: 19))
-        XCTAssertTrue(inspection.record(unexpected, page: 20))
-        XCTAssertTrue(inspection.shouldPause(after: 20))
+        XCTAssertTrue(inspection.record(normal, page: 19, method: "GET", httpStatus: 200, recovered: true))
+        XCTAssertTrue(inspection.record(unexpected, page: 20, method: "DEMO-SENSITIVE", httpStatus: 999))
         XCTAssertFalse(inspection.record(unexpected, page: 21))
         XCTAssertTrue(inspection.report.contains("firstUnexpectedPage=18 samples=3"))
+        XCTAssertTrue(inspection.report.contains("method=GET httpStatus=403 retryCandidate=true recovered=false"))
+        XCTAssertTrue(inspection.report.contains("method=GET httpStatus=200 retryCandidate=false recovered=true"))
+        XCTAssertTrue(inspection.report.contains("method=unknown httpStatus=unknown retryCandidate=false recovered=false"))
+        XCTAssertFalse(inspection.report.contains("DEMO-SENSITIVE"))
         XCTAssertFalse(inspection.report.contains("page=21"))
     }
 
