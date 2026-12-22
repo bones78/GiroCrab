@@ -562,11 +562,9 @@ final class PortalBrowser {
     /// Visa: only genuine transaction-list responses are evidence of the paging order.
     private(set) var visaBookingBodies: [String] = []
     private(set) var visaCaptureTruncated = false
-    @ObservationIgnored private(set) var visaHistoryInspection = VisaHistoryInspection()
     /// A failed GET may be replaced only by an immediate successful retry of
     /// the identical, explicitly paged request for the same card. Memory only.
     @ObservationIgnored private var visaFailedGet: Data?
-    @ObservationIgnored private var visaListResponses = 0
     /// Labels of the card keys seen so far (Amex card switcher, #243).
     private(set) var cards: [PortalCard] = []
     /// The card the portal is being switched to, and the card shown before the switch.
@@ -708,111 +706,6 @@ final class PortalBrowser {
     /// memory only, for the statement download while the session is open.
     @ObservationIgnored private(set) var statementList: (body: String, url: String, token: String)?
 
-    /// Opt-in, test-copy only: characterize the first unexpected response
-    /// and at most two following responses. This probe never affects paging
-    /// or import. No arbitrary keys, URLs, tokens or values go to preferences.
-    struct VisaHistoryInspection {
-        private(set) var firstUnexpectedPage: Int?
-        private var samples: [String] = []
-
-        struct Shape {
-            let metadataKnown: Bool
-            let summary: String
-        }
-
-        static func shape(_ body: String) -> Shape {
-            // The test probe runs on the main actor. Never parse an unbounded
-            // portal response merely to produce a diagnostic.
-            guard body.utf8.count <= 256_000 else {
-                return Shape(metadataKnown: false, summary: "root=oversize")
-            }
-            guard let json = try? JSONSerialization.jsonObject(with: Data(body.utf8), options: [.fragmentsAllowed]) else {
-                return Shape(metadataKnown: false, summary: "root=invalid")
-            }
-            let listKeys = ["elements", "transactions", "items", "records", "content", "data", "result", "results",
-                            "bookings", "movements", "operations", "transactionList", "history"]
-            let wrapperKeys = ["data", "result", "response", "payload", "metadata", "meta", "pagination",
-                               "paging", "page", "pageInfo", "pageable", "pagingInfo", "pageMetadata"]
-            let keys = Set(listKeys + wrapperKeys + ["hasMultipleCards", "hasPendingRecords", "nextCursor",
-                "cursor", "hasMore", "hasNext", "hasNextPage", "next", "nextPageToken", "continuationToken",
-                "total", "totalCount", "totalPages", "totalElements", "pageSize", "pageNumber", "offset", "limit",
-                "first", "last", "isLast", "number", "size", "numberOfElements", "status", "code", "error", "errors"]).sorted()
-            let rowKeys = ["id", "transactionId", "identifier", "date", "dateTime", "bookingDate", "operationDate",
-                           "valueDate", "transactionStatusCode", "status", "amount", "amounts", "description", "merchantDetails"]
-
-            func kind(_ value: Any?) -> String {
-                guard let value else { return "missing" }
-                if value is NSNull { return "null" }
-                if value is [String: Any] { return "object" }
-                if let rows = value as? [Any] { return "array(\(rows.count))" }
-                if value is String { return "string" }
-                if value is NSNumber { return "scalar" }
-                return "other"
-            }
-            func fields(_ object: [String: Any], allowlist: [String]) -> String {
-                let known = allowlist.filter { object[$0] != nil }
-                let types = known.map { "\($0):\(kind(object[$0]))" }.joined(separator: ",")
-                return "[\(types)] extraKeys=\(object.count - known.count)"
-            }
-            func rows(_ list: [Any], name: String) -> String {
-                let objects = list.compactMap { $0 as? [String: Any] }
-                let ids = objects.filter { object in
-                    ["id", "transactionId", "identifier"].contains { object[$0] != nil && !(object[$0] is NSNull) }
-                }.count
-                let dates = objects.filter { object in
-                    ["date", "dateTime", "bookingDate", "operationDate", "valueDate"].contains { object[$0] is String }
-                }.count
-                let posted = objects.filter { ($0["transactionStatusCode"] as? String)?.lowercased() == "liquidated" }.count
-                let pending = objects.filter { object in
-                    guard let code = (object["transactionStatusCode"] as? String)?.lowercased() else { return false }
-                    return ["authorized", "authorised", "autorisiert", "pending", "pdng", "vorgemerkt"].contains(code)
-                }.count
-                let first = objects.first.map { fields($0, allowlist: rowKeys) } ?? "none"
-                return "\(name).rows=\(list.count) objects=\(objects.count) ids=\(ids) dates=\(dates) posted=\(posted) pending=\(pending) otherStatus=\(objects.count - posted - pending) firstRow=\(first)"
-            }
-            guard let root = json as? [String: Any] else {
-                let detail = (json as? [Any]).map { " " + rows($0, name: "root") } ?? ""
-                return Shape(metadataKnown: false, summary: "root=\(kind(json))" + detail)
-            }
-            var parts = ["root=object metadata=\(kind(root["metadata"])) fields=\(fields(root, allowlist: keys))"]
-            for key in listKeys {
-                if let list = root[key] as? [Any] { parts.append(rows(list, name: key)) }
-            }
-            for key in wrapperKeys {
-                guard let wrapper = root[key] as? [String: Any] else { continue }
-                parts.append("\(key).fields=\(fields(wrapper, allowlist: keys))")
-                for listKey in listKeys {
-                    if let list = wrapper[listKey] as? [Any] {
-                        parts.append(rows(list, name: "\(key).\(listKey)"))
-                    }
-                }
-            }
-            return Shape(metadataKnown: root["metadata"] is [String: Any], summary: parts.joined(separator: " "))
-        }
-
-        mutating func record(_ body: String, page: Int, method: String = "",
-                             httpStatus: Int? = nil, retryCandidate: Bool = false, recovered: Bool = false) -> Bool {
-            guard samples.count < 3 else { return false }
-            if let first = firstUnexpectedPage, page > first + 2 { return false }
-            let evidence = Self.shape(body)
-            let status = httpStatus.flatMap { (100...599).contains($0) ? $0 : nil }
-            let verb = method.uppercased()
-            let safeVerb = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].contains(verb)
-                ? verb : "unknown"
-            if firstUnexpectedPage == nil {
-                guard !evidence.metadataKnown || status.map({ !(200..<300).contains($0) }) == true else { return false }
-                firstUnexpectedPage = page
-            }
-            let statusLabel = status.map { String($0) } ?? "unknown"
-            samples.append("page=\(page) method=\(safeVerb) httpStatus=\(statusLabel) retryCandidate=\(retryCandidate) recovered=\(recovered) \(evidence.summary)")
-            return true
-        }
-
-        var report: String {
-            "firstUnexpectedPage=\(firstUnexpectedPage ?? 0) samples=\(samples.count)\n" + samples.joined(separator: "\n")
-        }
-    }
-
     /// Only an explicit cursor/page in a GET identifies the same page across
     /// retries. An opaque server-side paging state or a POST body does not.
     private static func visaRetryKey(url: String, method: String, card: String) -> Data? {
@@ -830,7 +723,7 @@ final class PortalBrowser {
     /// list exhaustion or a date boundary. Only an immediately repeated GET
     /// with the same explicit cursor and card can repair that gap.
     private func captureVisaPage(_ body: String, url: String, card: String,
-                                 method: String, httpStatus: Int?) -> Bool {
+                                 method: String, httpStatus: Int?) {
         let success = httpStatus.map { (200..<300).contains($0) }
         let failed = httpStatus.map { (400...599).contains($0) } == true
         let retryKey = failed || visaFailedGet != nil ? Self.visaRetryKey(url: url, method: method, card: card) : nil
@@ -838,7 +731,7 @@ final class PortalBrowser {
         visaFailedGet = failed ? retryKey : nil
         if success == true && samePage {
             visaBookingBodies[visaBookingBodies.count - 1] = body
-            return true
+            return
         }
         // A non-successful HTTP response cannot prove coverage even if it looks
         // like a list. Repeated failures of the same request are one gap.
@@ -847,7 +740,6 @@ final class PortalBrowser {
         } else {
             visaBookingBodies.append(body)
         }
-        return false
     }
 
     func captured(_ body: String, url: String, card: String = "", method: String = "", httpStatus: Int? = nil) {
@@ -875,14 +767,7 @@ final class PortalBrowser {
         bodyCards.append(key)
         // room for a long history paged in with "mehr anzeigen" (≈20 bookings per page)
         if domains.kind == .amazonVisa, Self.isBookingList(url), !visaCaptureTruncated {
-            visaListResponses += 1
-            let recovered = captureVisaPage(body, url: url, card: key, method: method, httpStatus: httpStatus)
-            if AppVariant.isTest, AppDefaults.store.bool(forKey: "test.visa.inspectUnknownMetadata"),
-               visaHistoryInspection.record(body, page: visaListResponses, method: method,
-                                            httpStatus: httpStatus, retryCandidate: visaFailedGet != nil,
-                                            recovered: recovered) {
-                AppDefaults.store.set(visaHistoryInspection.report, forKey: "test.visa.historyShape")
-            }
+            captureVisaPage(body, url: url, card: key, method: method, httpStatus: httpStatus)
         }
         if bodies.count > 300 {
             if domains.kind == .amazonVisa {
@@ -1587,13 +1472,6 @@ final class PortalBrowser {
             var active = false, modal = false, codeField = false, numericField = false
             var nextPresent = false, nextVisible = false, nextEnabled = false
             var confirmPresent = false, confirmVisible = false, confirmEnabled = false
-
-            /// Only booleans, never page text or the code, for the isolated test app.
-            var diagnostic: String {
-                "active=\(active) modal=\(modal) codeField=\(codeField) numericField=\(numericField)"
-                    + " nextPresent=\(nextPresent) nextVisible=\(nextVisible) nextEnabled=\(nextEnabled)"
-                    + " confirmPresent=\(confirmPresent) confirmVisible=\(confirmVisible) confirmEnabled=\(confirmEnabled)"
-            }
         }
     }
 
@@ -1817,11 +1695,6 @@ struct PortalWebSheet: View {
         }
         .task {
             if connection.connector == .amazonVisa {
-                if AppVariant.isTest {
-                    AppDefaults.store.set("started", forKey: "test.visa.historyCoverage")
-                    AppDefaults.store.set("started", forKey: "test.visa.smsDialog")
-                    AppDefaults.store.set("started", forKey: "test.visa.historyShape")
-                }
                 visaVaultPin = model.pinVault()
                 visaHistory = await model.visaPortalHistory(connection.id)
             }
@@ -1896,9 +1769,6 @@ struct PortalWebSheet: View {
                     guard pager.readable, !Task.isCancelled,
                           pages == browser.visaBookingBodies || pager.more else { continue }
                     if pager.interaction.active {
-                        if AppVariant.isTest {
-                            AppDefaults.store.set(pager.interaction.diagnostic, forKey: "test.visa.smsDialog")
-                        }
                         // A modal can cover the transaction route without changing its URL.
                         // Leave it to the user; resume only once the portal removes it.
                         lastChange = Date()
@@ -1910,20 +1780,6 @@ struct PortalWebSheet: View {
                     visaCompletePages = visaHistoryComplete ? pages : nil
                     visaListNeedsOlder = coverage?.exhausted == true
                     if reached { pager.more = false }
-                    if AppVariant.isTest {
-                        // Test-copy diagnostics only: no payloads, dates, card keys or IDs.
-                        let reason = if browser.visaCaptureTruncated { "capture-truncated" }
-                        else if browser.cardKeys.count > 1 { "multiple-card-keys" }
-                        else if visaHistory == nil { "no-history-target" }
-                        else { coverage?.reason ?? "coverage-unavailable" }
-                        let status = "reason=\(reason) pages=\(pages.count) recognized=\(n) cutoff=\(visaHistory?.since != nil) reached=\(reached) more=\(pager.more) older=\(pager.older) exhausted=\(coverage?.exhausted == true)"
-                        let detail = coverage.map { evidence in
-                            let requested = evidence.olderThanRequested.map { String($0) } ?? "n/a"
-                            let flag = evidence.lastPendingFlag.map { String($0) } ?? "unknown"
-                            return " olderThanRequested=\(requested) olderRecords=\(evidence.olderRecords) lastPagePastCutoff=\(evidence.lastPagePastCutoff) pendingSeen=\(evidence.pendingSeen) lastPagePending=\(evidence.lastPagePending) lastPendingFlag=\(flag)"
-                        } ?? " detail=unavailable"
-                        AppDefaults.store.set(status + detail, forKey: "test.visa.historyCoverage")
-                    }
                     if pager.more { lastChange = Date() }
                     if !pager.more, n > 0, !loggedLabels {
                         loggedLabels = true
@@ -2003,9 +1859,6 @@ struct PortalWebSheet: View {
             if !check.readable || check.interaction.active {
                 visaHistoryComplete = false
                 visaCompletePages = nil
-                if AppVariant.isTest, check.interaction.active {
-                    AppDefaults.store.set(check.interaction.diagnostic, forKey: "test.visa.smsDialog")
-                }
                 // A deliberate click can still import the recognised bookings,
                 // but an unfinished history request must not be cleared.
                 guard fromButton else { return false }
